@@ -73,18 +73,38 @@ function specials(ts){
 async function ensure(db,user,ts){if(user)await run(db,"INSERT OR IGNORE INTO accounts(id,created_at) VALUES(?,?)",user,ts)}
 async function autoAcquire(db,ts){await run(db,"UPDATE listings SET auto_acquired=1 WHERE status='listed' AND auto_acquired=0 AND approved_at<=?",ts-3*DAY)}
 function seasonal(cat,ts){const {weekday,hour,month}=localKST(ts);if(cat==="motivation"&&weekday===1&&hour<12)return .26;if(cat==="excitement"&&weekday===5&&hour>=16)return .2;if(cat==="anxiety"&&weekday===0&&hour>=18)return .18;if(cat==="longing"&&month===12)return .13;if(cat==="calm"&&hour>=22)return .15;return 0}
+// The exchange is a fictional store, not an investment market. Keep prices
+// within 70–130% of each product's reference price, including seasonal effects.
+const PRICE_FLOOR=.70,PRICE_CEILING=1.30,PRICE_WINDOW=7*DAY;
+function stableMultiplier(buy,list,sell,supply,seasonalBonus){
+ const pressure=list+sell+supply;
+ const demand=.24*buy/(buy+8),supplyDiscount=.30*pressure/(pressure+10);
+ return Math.max(PRICE_FLOOR,Math.min(PRICE_CEILING,1+seasonalBonus+demand-supplyDiscount))
+}
+function stablePrice(base,multiplier){
+ const priceMin=Math.max(20,Math.ceil(base*PRICE_FLOOR-1e-8)),priceMax=Math.max(20,Math.floor(base*PRICE_CEILING+1e-8));
+ return {priceMin,priceMax,price:Math.max(priceMin,Math.min(priceMax,Math.round(base*multiplier)))}
+}
 async function marketData(db,ts){
- const events=await all(db,"SELECT category,kind,count(*) AS count FROM events WHERE created_at>=? GROUP BY category,kind",ts-7*DAY);
+ // Price influence fades linearly by age over seven days, evaluated in hourly
+ // increments to prevent quotes drifting while a customer checks out.
+ const priceTime=Math.floor(ts/3600000)*3600000;
+ const events=await all(db,"SELECT category,kind,count(*) AS count,SUM(MAX(0.0,MIN(1.0,1.0-(?-created_at)*1.0/?))) AS weight FROM events WHERE created_at>=? AND created_at<=? GROUP BY category,kind",priceTime,PRICE_WINDOW,ts-PRICE_WINDOW,ts);
  // Only names that actually went on display can enter public quotes. Pending,
  // rejected and withdrawn stories never introduce a new public name.
  const listed=await all(db,"SELECT name, sum(CASE WHEN status='listed' THEN 1 ELSE 0 END) AS count FROM listings WHERE status='listed' OR (status='sold' AND sold_at>=?) GROUP BY name",ts-7*DAY);
  const discoveredRows=await all(db,"SELECT name,discovered_at FROM discoveries ORDER BY discovered_at DESC"),discovered=discoveredRows.flatMap(row=>{const d=DISCOVERY_PRODUCTS.get(row.name);if(!d)return [];const {sourceIds,...e}=d;return [{...e,discoveredAt:row.discovered_at,tag:"공동 발견 · 상시 공급"}]});
  const activeSpecials=specials(ts),defs=new Map([...BASE_EMOTIONS,...activeSpecials,...discovered].map(e=>{const d=quoteDef(e.name);return [d.id,d]})),supplyByKey=new Map(),statsByKey=new Map();
  for(const l of listed){const d=quoteDef(l.name);if(!defs.has(d.id))defs.set(d.id,d);supplyByKey.set(d.id,(supplyByKey.get(d.id)||0)+Number(l.count||0))}
- for(const e of events){let stats=statsByKey.get(e.category);if(!stats){stats={buy:0,list:0,sell:0};statsByKey.set(e.category,stats)}stats[e.kind]=Number(e.count)}
- const quotes=[...defs.values()].map(c=>{const stats=statsByKey.get(c.id)||{buy:0,list:0,sell:0};const supply=supplyByKey.get(c.id)||0;const seasonalBonus=c.seasonalKey?seasonal(c.seasonalKey,ts):0;const adj=Math.max(.55,Math.min(1.9,1+seasonalBonus+.10*Math.log2(1+stats.buy)-.11*Math.log2(1+stats.list+stats.sell+supply)));return {id:c.id,name:c.name,buy:stats.buy,list:stats.list,sell:stats.sell,supply,seasonal:Math.round(seasonalBonus*100),index:Math.round(adj*100),change:Math.round((adj-1)*100),multiplier:adj}});
+ for(const e of events){let stats=statsByKey.get(e.category);if(!stats){stats={buy:0,list:0,sell:0,weighted:{buy:0,list:0,sell:0}};statsByKey.set(e.category,stats)}stats[e.kind]=Number(e.count);stats.weighted[e.kind]=Number(e.weight)||0}
+ const quotes=[...defs.values()].map(c=>{
+  const stats=statsByKey.get(c.id)||{buy:0,list:0,sell:0,weighted:{buy:0,list:0,sell:0}},supply=supplyByKey.get(c.id)||0;
+  const seasonalBonus=c.seasonalKey?seasonal(c.seasonalKey,ts)*.4:0;
+  const adj=stableMultiplier(stats.weighted.buy,stats.weighted.list,stats.weighted.sell,supply,seasonalBonus);
+  return {id:c.id,name:c.name,buy:stats.buy,list:stats.list,sell:stats.sell,supply,seasonal:Math.round(seasonalBonus*100),index:Math.round(adj*100),change:Math.round((adj-1)*100),multiplier:adj}
+ });
  const rates=new Map(quotes.map(q=>[q.id,q.multiplier]));
- const priced=e=>{const marketKey=emotionKey(e.name);return {...e,marketKey,publishedAt:e.approvedAt??e.discoveredAt??e.availableFrom??null,recentPurchases:statsByKey.get(marketKey)?.buy||0,price:Math.max(20,Math.round(e.basePrice*(rates.get(marketKey)||1)))}};
+ const priced=e=>{const marketKey=emotionKey(e.name);return {...e,marketKey,publishedAt:e.approvedAt??e.discoveredAt??e.availableFrom??null,recentPurchases:statsByKey.get(marketKey)?.buy||0,...stablePrice(e.basePrice,rates.get(marketKey)||1)}};
  const publicRows=await all(db,"SELECT id,creator,name,category,color,shape,approved_at,auto_acquired FROM listings WHERE status='listed' ORDER BY approved_at DESC LIMIT 250");
  const community=publicRows.map(l=>priced({id:"U"+l.id,kind:"community",name:l.name,en:"PRIVATE STORY",type:"사용자 등록",category:emotionKey(l.name),color:l.color,shape:l.shape,desc:"개봉 후 등록자의 실제 이야기를 열람할 수 있습니다.",tag:l.auto_acquired?"거래소 매입 · 재고 1병":"익명 기탁 · 재고 1병",property:"개인 기록 · 밀봉",method:"개봉형",experience:"story",ml:30,basePrice:100,stock:1,approvedAt:l.approved_at,creator:l.creator,sourceListing:l.id}));
  return {catalog:[...BASE_EMOTIONS.map(priced),...activeSpecials.map(priced),...discovered.map(priced),...community],quotes,discoveryTotal:DISCOVERY_PRODUCTS.size}
@@ -180,7 +200,7 @@ function correctedMixReceipt(r){
 }
 function blend(a,b,r){const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));return "#"+rgb(a).map((x,i)=>Math.round(x*r+rgb(b)[i]*(1-r)).toString(16).padStart(2,"0")).join("")}
 function cartAdvice(items){const set=new Set(items.map(e=>e.category));return CART_RULES.filter(([a,b])=>set.has(a)&&set.has(b)).map(x=>x[2])}
-function toHolding(e){const {creator,sourceListing,mine,stock,basePrice,recentPurchases,...out}=e;return out}
+function toHolding(e){const {creator,sourceListing,mine,stock,basePrice,recentPurchases,priceMin,priceMax,...out}=e;return out}
 async function jsonBody(request){if((Number(request.headers.get("Content-Length"))||0)>20000)fail("요청 크기가 너무 큽니다.",413);const s=await request.text();if(s.length>20000)fail("요청 크기가 너무 큽니다.",413);try{return JSON.parse(s)}catch{fail("잘못된 요청입니다.")}}
 async function api(request,env,identity){
  const db=env.DB;if(!db)return asJson({error:"공동 거래소 DB가 연결되지 않았습니다."},503);

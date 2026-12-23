@@ -162,14 +162,14 @@ test("100 limited editions: 3 rotate at Monday midnight KST, stable dates, calen
  }finally{Date.now=original;DB.sqlite.close()}
 });
 
-test("first base joy purchase raises its price by 5E; mixing returns the canonical saved bottle",async()=>{
+test("first base joy purchase raises its price by only 1 E; mixing returns the canonical saved bottle",async()=>{
  const {request,DB}=fixture();
  try{
   const before=await request("mixer","state"),joy=before.catalog.find(e=>e.id==="B0001"),sad=before.catalog.find(e=>e.name==="슬픔");
   assert.equal(joy.price,50);
   assert.equal((await request("mixer","checkout",{orderId:"first-joy",items:[{id:joy.id,price:joy.price},{id:sad.id,price:sad.price}]})).status,200);
   const next=await request("mixer","state");
-  assert.equal(next.catalog.find(e=>e.id===joy.id).price,55);
+  assert.equal(next.catalog.find(e=>e.id===joy.id).price,51);
   const a=next.inventory.find(e=>e.id===joy.id),b=next.inventory.find(e=>e.id===sad.id);
   const result=await request("mixer","mix",{a:a.uid,b:b.uid,ratio:50,name:"애틋함"});
   assert.equal(result.status,200);assert.equal(result.emotion.uid,result.id);assert.equal(result.emotion.name,"애틋함");
@@ -513,5 +513,71 @@ test("legacy bad automatic title and saved receipt are corrected at read time wi
   assert.equal(DB.sqlite.prepare("SELECT name FROM holdings WHERE id='old-bottle'").get().name,original.name);
   assert.equal(JSON.parse(DB.sqlite.prepare("SELECT receipt FROM actions WHERE id=?").get(r.id).receipt).items[0].name,original.name);
   assert.equal((await request("old-grammar","state")).balance,s.balance);
+ }finally{DB.sqlite.close()}
+});
+
+test("protected pricing stays within 70–130% even under extreme demand or supply, and fades gradually",async()=>{
+ const {request,DB}=fixture(),original=Date.now,day=86400000;let clock=Date.UTC(2026,11,21,0);Date.now=()=>clock; // Monday KST
+ const product=(s,name)=>s.catalog.find(e=>e.name===name),quote=(s,id)=>s.quotes.find(q=>q.id===id);
+ const add=DB.sqlite.prepare("INSERT INTO events(category,kind,created_at) VALUES(?,?,?)");
+ const event=(category,kind,n)=>{for(let i=0;i<n;i++)add.run(category,kind,clock)};
+ try{
+  const initial=await request(null,"state"),joy=product(initial,"기쁨");assert.equal(joy.price,50);assert.equal(joy.priceMin,35);assert.equal(joy.priceMax,65);
+  event("joy","buy",1);
+  const first=await request(null,"state");assert.equal(product(first,"기쁨").price,51);assert.equal(quote(first,"joy").buy,1);
+  event("joy","buy",9);
+  const ten=await request(null,"state");assert.equal(quote(ten,"joy").buy,10);assert(product(ten,"기쁨").price>51);assert(product(ten,"기쁨").price<60);
+  assert(quote(ten,"joy").multiplier-quote(first,"joy").multiplier<9*(quote(first,"joy").multiplier-1));
+  clock+=4*day;const fourDays=await request(null,"state");assert.equal(quote(fourDays,"joy").buy,10);assert(product(fourDays,"기쁨").price<product(ten,"기쁨").price);assert(product(fourDays,"기쁨").price>50);
+  clock+=4*day;const expired=await request(null,"state");assert.equal(quote(expired,"joy").buy,0);assert.equal(product(expired,"기쁨").price,50);
+  // Force the original peak-pressure scenario; Monday seasonality is included.
+  clock=Date.UTC(2027,0,4,0);
+  event("motivation","buy",1500);event("joy","buy",1500);event("calm","sell",1700);
+  const extreme=await request(null,"state");
+  assert.equal(quote(extreme,"motivation").index,130);assert.equal(product(extreme,"의욕").price,65);
+  assert.equal(product(extreme,"평온").price,35);
+  assert(product(extreme,"기쁨").price<=65);
+  for(const e of extreme.catalog){assert(e.price>=e.priceMin&&e.price<=e.priceMax,e.name);assert(e.priceMin>=e.basePrice*.70-1e-8);assert(e.priceMax<=e.basePrice*1.30+1e-8)}
+  assert(extreme.quotes.every(q=>q.index>=70&&q.index<=130));
+  const current=product(extreme,"의욕");const purchase=await request("protected-buyer","checkout",{orderId:"bounded-price",items:[{id:current.id,price:current.price}]});
+  assert.equal(purchase.status,200);assert.equal(purchase.receipt.total,65);assert.equal((await request("protected-buyer","state")).balance,935);
+  clock+=8*day;assert.equal((await request("protected-buyer","state")).receipts.find(r=>r.id==="bounded-price").total,65);
+ }finally{Date.now=original;DB.sqlite.close()}
+});
+
+test("full color selector synchronizes hue and touch plane, keyboard, native picker, and arbitrary hex input",async()=>{
+ const {readFileSync}=await import("node:fs"),{runInNewContext}=await import("node:vm");
+ const source=readFileSync(new URL("../client/app.js",import.meta.url),"utf8");
+ const elements=new Map();let draws=0;
+ function $(id){if(!elements.has(id))elements.set(id,{value:"",hidden:false,style:{setProperty(k,v){this[k]=v}},setAttribute(k,v){this[k]=v},setCustomValidity(v){this.validation=v},getBoundingClientRect(){return {left:10,top:20,width:200,height:100}},setPointerCapture(){},releasePointerCapture(){}});return elements.get(id)}
+ $("#sellColor").value="#A0A0A0";
+ const context={$,redraw:()=>{draws++}};
+ runInNewContext(source.slice(source.indexOf("function colorHexToHSV"),source.indexOf("function sell()"))+"\nbindSellColor(redraw);",context);
+ assert.equal($("#colorValue").value,"#A0A0A0");assert.equal($("#colorError").hidden,true);
+ const hue=$("#colorHue"),plane=$("#colorPlane"),input=$("#sellColor"),hex=$("#colorValue"),marker=$("#colorMarker");
+ hue.value="120";hue.oninput();
+ const event=(x,y)=>({button:0,pointerId:1,clientX:x,clientY:y,preventDefault(){}});
+ plane.onpointerdown(event(210,20));assert.equal(hex.value,"#00FF00");assert.equal(input.value.toUpperCase(),hex.value);
+ plane.onpointermove(event(110,70));plane.onpointerup(event(110,70));assert.equal(hex.value,"#408040");assert.equal(marker.style.left,"50%");assert.equal(marker.style.top,"50%");
+ hex.value="12aBeF";hex.oninput();hex.onblur();assert.equal(input.value.toUpperCase(),"#12ABEF");assert.equal(hex.value,"#12ABEF");assert.equal($("#colorError").hidden,true);
+ hex.value="#??";hex.oninput();assert.equal($("#colorError").hidden,false);assert(hex.validation);assert.equal(input.value.toUpperCase(),"#12ABEF");
+ input.value="#fbd810";input.oninput();assert.equal(hex.value,"#FBD810");assert.equal(hex.validation,"");assert.equal($("#colorError").hidden,true);
+ plane.onkeydown({key:"ArrowDown",shiftKey:true,preventDefault(){}});assert.notEqual(input.value.toUpperCase(),"#FBD810");assert.equal(hex.value,input.value.toUpperCase());
+ const roundTrip=runInNewContext('["#000000","#FFFFFF","#A0A0A0","#010203","#1234AB","#FF00FF","#37E7C8","#0011CD"].map(hex=>colorHSVToHex(colorHexToHSV(hex)))',context);
+ assert.deepEqual([...roundTrip],["#000000","#FFFFFF","#A0A0A0","#010203","#1234AB","#FF00FF","#37E7C8","#0011CD"]);assert(draws>=6)
+});
+
+test("a freely selected RGB color remains accurate through submission, approval, purchase and receipt",async()=>{
+ const {request,DB}=fixture();try{
+  const customColor="#2F17CD",name="보랏빛 마음의 기록";
+  assert.equal((await request("color-seller","submit",{...submission,name,color:customColor})).status,200);
+  const entry=(await request("owner","admin")).pending.find(x=>x.name===name);
+  await request("owner","moderate",{id:entry.id,decision:"approve"});
+  const s=await request("color-buyer","state"),e=s.catalog.find(x=>x.name===name);
+  assert.equal(e.color,"#A0A0A0");
+  const purchase=await request("color-buyer","checkout",{orderId:"color-rgb",items:[{id:e.id,price:e.price}]});
+  assert.equal(purchase.status,200);assert.equal(purchase.receipt.items[0].color,customColor);
+  assert.equal((await request("color-buyer","state")).inventory.find(x=>x.name===name).color,customColor);
+  assert.equal((await request("color-seller","listing-receipt?id="+entry.id+"&kind=registration")).receipt.items[0].color,customColor)
  }finally{DB.sqlite.close()}
 });
