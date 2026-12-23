@@ -16,7 +16,7 @@ function title(k,h,p,meta=""){return `<div class="page-heading"><div><h1>${h}</h
 function pair(a,b){return `<div class="data-pair"><span>${esc(a)}</span><b>${esc(b)}</b></div>`}
 function bottle(e,active=false,opts={}){return `<canvas class="bottle" data-bottle="${esc(e.id)}" data-active="${active?1:0}" data-uid="${esc(e.uid||"")}" data-fill="${opts.fill??1}" data-open="${opts.open?1:0}" data-live="${opts.live?1:0}" role="img" aria-label="${esc(e.name)}의 유리 감정 용기"></canvas>`}
 function getEmotion(id,uuid){return uuid?(state.inventory.find(e=>e.uid===uuid)||session?.e||mixDraft?.e):state.catalog.find(e=>e.id===id)||state.inventory.find(e=>e.id===id)||mixDraft?.e}
-function authNotice(){return state.signedIn?"":'<div class="sign-box"><p>감정을 보관하려면 익명 계정이 필요합니다.</p><button class="primary wide" data-login>시작하기 · 1,000 E</button></div>'}
+function authNotice(){return state.signedIn?"":'<div class="sign-box"><p>감정을 보관하려면 익명 계정이 필요합니다.</p><button class="primary wide" data-login>무료로 시작하기 (+1,000 E)</button></div>'}
 function product(e,inventory=false){
  const kind=e.kind==="community"?"익명 등록":e.kind==="special"?"한정":"";
  const visual=`<div class="visual">${kind?'<span class="kind">'+kind+'</span>':""}${bottle(e,inventory)}</div>`;
@@ -184,7 +184,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b||
 function afterLogin(){const id=pendingAdd;pendingAdd=null;closeDialog();navigate(route==="admin"?"market":route);if(id)addCart(id)}
 function accountModal(){
  if(!state.signedIn){
- modal(modalHead("시작하기")+'<div class="panel auth-panel"><p>이메일이나 실명 없이 감정을 모을 수 있습니다.</p><button class="primary wide" id="newAccount">새 계정 시작하기 · 1,000 E</button><div class="auth-separator"><span>기존 계정</span></div><form id="loginForm"><div class="field"><label for="recoveryInput">복구 코드</label><input id="recoveryInput" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="EEO-..."></div><button class="wide" type="submit">기존 계정으로 로그인</button></form><p class="muted">복구 코드는 다른 휴대폰에서 같은 계정으로 들어가는 비밀번호 역할을 합니다.</p></div>');
+ modal(modalHead("시작하기")+'<div class="panel auth-panel"><p>이메일이나 실명 없이 감정을 모을 수 있습니다.</p><button class="primary wide" id="newAccount">무료로 시작하기 (+1,000 E)</button><div class="auth-separator"><span>기존 계정</span></div><form id="loginForm"><div class="field"><label for="recoveryInput">복구 코드</label><input id="recoveryInput" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="EEO-..."></div><button class="wide" type="submit">기존 계정으로 로그인</button></form><p class="muted">복구 코드는 다른 휴대폰에서 같은 계정으로 들어가는 비밀번호 역할을 합니다.</p></div>');
  $("#newAccount").onclick=async()=>{if(busy)return;busy=true;$("#newAccount").disabled=true;try{const r=await api("auth/signup",{});await refresh();showRecovery(r.recovery,"새 계정 생성 완료")}catch(e){toast(e.message)}finally{busy=false;if($("#newAccount"))$("#newAccount").disabled=false}};
  $("#loginForm").onsubmit=async ev=>{ev.preventDefault();if(busy)return;busy=true;try{await api("auth/login",{code:$("#recoveryInput").value});cart=[];checkoutAttempt=null;await refresh();afterLogin();toast("로그인되었습니다.")}catch(e){toast(e.message)}finally{busy=false}};
  return;
