@@ -390,3 +390,72 @@ test("only eligible listing cards expose document buttons; archived documents ca
  await runInNewContext('openListingProof("accepted","registration")',context);assert.deepEqual(opened,[reg]);assert.equal(paths.length,0);
  await runInNewContext('openListingProof("auto","sale")',context);assert.deepEqual(opened,[reg,sale]);assert.deepEqual(paths,["listing-receipt?id=auto&kind=sale"]);
 });
+
+test("public newness and recent purchase counts, and lifetime private opening/ingredient usage are based on actual records",async()=>{
+ const {request,DB,users,raw,recoveries}=fixture(),original=Date.now,day=86400000;
+ let clock=Date.UTC(2026,11,23,8);Date.now=()=>clock;
+ const find=(s,name)=>s.catalog.find(e=>e.name===name);
+ async function buy(user,names,id){
+  const s=await request(user,"state");
+  const items=names.map(name=>{const e=find(s,name);assert(e);return {id:e.id,price:e.price}});
+  assert.equal((await request(user,"checkout",{orderId:id,items})).status,200);
+  return (await request(user,"state")).inventory.filter(e=>e.purchaseId===id)
+ }
+ try{
+  const start=await request(null,"state");
+  assert.equal(find(start,"기쁨").publishedAt,null);assert.equal(find(start,"기쁨").recentPurchases,0);
+  for(const e of start.catalog.filter(x=>x.kind==="special")){assert(e.publishedAt<=clock);assert(e.publishedAt<e.availableUntil)}
+  await request("seller","submit",{...submission,name:"기쁨"});const [{id}]=(await request("owner","admin")).pending;
+  assert(!(await request(null,"state")).catalog.some(e=>e.id==="U"+id));
+  clock+=500;await request("owner","moderate",{id,decision:"approve"});
+  const community=(await request(null,"state")).catalog.find(e=>e.id==="U"+id);assert.equal(community.publishedAt,clock);
+  clock+=500;
+  const held=await buy("collector",["기쁨","기쁨","기쁨","평온","평온","슬픔"],"usage-rank-buy");
+  const [j1,j2,j3]=held.filter(e=>e.name==="기쁨"),[c1,c2]=held.filter(e=>e.name==="평온"),sad=held.find(e=>e.name==="슬픔");
+  assert.equal((await request("collector","use",{id:j1.uid})).status,200);
+  assert.equal((await request("collector","use",{id:j2.uid})).status,200);
+  clock+=500;
+  const mix=await request("collector","mix",{a:j3.uid,b:c1.uid,ratio:50});assert.equal(mix.status,200);
+  assert.equal((await request("collector","mix",{a:mix.id,b:c2.uid,ratio:50})).status,200);
+  assert.equal((await request("collector","resell",{id:sad.uid})).status,200);
+  const shared=await request(null,"state"),personal=await request("collector","state");
+  assert.equal(find(shared,"기쁨").recentPurchases,3);assert.equal(find(shared,"평온").recentPurchases,2);
+  assert.equal(shared.catalog.find(e=>e.id==="U"+id).recentPurchases,3); // same-name demand
+  assert.equal(find(shared,"충만함").publishedAt,clock);
+  const stats=name=>personal.usageStats.find(e=>e.name===name);
+  assert.equal(stats("기쁨").opened,2);assert.equal(stats("기쁨").ingredients,1);
+  assert.equal(stats("평온").opened,0);assert.equal(stats("평온").ingredients,2);
+  assert.equal(stats("충만함").ingredients,1);assert.equal(stats("슬픔"),undefined);
+  assert(!personal.inventory.some(e=>e.name==="기쁨"||e.name==="평온"));
+  assert.deepEqual(shared.usageStats,[]);assert.deepEqual((await request("seller","state")).usageStats,[]);
+  const logged=await raw("auth/login",{code:recoveries.collector});assert.equal(logged.status,200);
+  assert.deepEqual((await raw("state",undefined,logged.cookie)).usageStats,personal.usageStats);
+  clock+=8*day;
+  const later=await request("collector","state");assert.equal(find(later,"기쁨").recentPurchases,0);assert.deepEqual(later.usageStats,personal.usageStats);
+ }finally{Date.now=original;DB.sqlite.close()}
+});
+
+test("mobile shop and storage controls use real sort keys, combine with search, and rank consumed emotions without mutating state",async()=>{
+ const {readFileSync}=await import("node:fs"),{runInNewContext}=await import("node:vm");
+ const source=readFileSync(new URL("../client/app.js",import.meta.url),"utf8");
+ const elements=new Map(),$=id=>{if(!elements.has(id))elements.set(id,{innerHTML:"",textContent:"",hidden:false});return elements.get(id)};
+ const items=[{id:"B1",name:"기쁨",kind:"base",price:50,publishedAt:null,recentPurchases:8},{id:"U123",name:"기쁨 뒤의 마음",kind:"community",price:70,publishedAt:20,recentPurchases:0},{id:"S1",name:"한정 감정",kind:"special",price:100,publishedAt:10,recentPurchases:2},{id:"D1",name:"충만함",kind:"discovered",price:90,publishedAt:30,recentPurchases:5,components:["기쁨","평온"]}];
+ const stored=[{...items[0],uid:"a",acquiredAt:20},{...items[0],uid:"b",acquiredAt:10},{...items[3],uid:"c",acquiredAt:30},{...items[1],uid:"d",acquiredAt:40}];
+ const stats=[{name:"기쁨",opened:3,ingredients:1,lastUsed:10},{name:"충만함",opened:0,ingredients:7,lastUsed:50},{name:"슬픔",opened:2,ingredients:9,lastUsed:60}];
+ const context={state:{signedIn:true,catalog:items,inventory:stored,usageStats:stats,ownListings:[],archive:[]},categories:["전체","거래소 감정","사용자 등록","한정 감정"],query:"",filter:"전체",sort:"default",invTab:"owned",ownedQuery:"",ownedSort:"recent",usageQuery:"",usageSort:"opened",renderedCatalog:"",renderedInventory:"",renderedUsage:"",quoteNameKey:s=>String(s).normalize("NFKC").trim().toLowerCase().replace(/\s+/gu," "),reg:e=>e.id,dateStr:String,product:(e,owned,metric)=>e.id+" "+metric,esc:String,palette:()=>"",title:()=>"",authNotice:()=>"",paintAll(){},$};
+ runInNewContext(source.slice(source.indexOf("const MARKET_SORTS"),source.indexOf("function codex()"))+"\n"+source.slice(source.indexOf("function usageByName"),source.indexOf("function listingCards()"))+"\nmarket();",context);
+ assert($("#app").innerHTML.includes('id="marketSort"'));assert($("#app").innerHTML.includes("신규순"));assert($("#app").innerHTML.includes("매수 많은 순"));
+ $("#marketSort").onchange({target:{value:"new"}});assert($("#products").innerHTML.startsWith("D1"));assert($("#products").innerHTML.includes("공개 30"));
+ $("#marketSort").onchange({target:{value:"popular"}});assert($("#products").innerHTML.startsWith("B1"));assert($("#products").innerHTML.includes("매수 8병"));
+ $("#search").oninput({target:{value:"기쁨"}});assert($("#products").innerHTML.includes("B1"));assert($("#products").innerHTML.includes("D1"));assert(!$("#products").innerHTML.includes("S1"));
+ context.filter="사용자 등록";runInNewContext("list();",context);assert($("#products").innerHTML.startsWith("U123"));assert(!$("#products").innerHTML.includes("D1"));
+ assert.deepEqual(items.map(e=>e.id),["B1","U123","S1","D1"]);
+ runInNewContext("inventory();",context);assert($("#app").innerHTML.includes('id="ownedSort"'));assert($("#app").innerHTML.includes("사용 기록"));
+ $("#ownedSort").onchange({target:{value:"count"}});assert($("#ownedResults").innerHTML.indexOf("B1")<$("#ownedResults").innerHTML.indexOf("D1"));assert($("#ownedResults").innerHTML.includes("보유 2병"));
+ $("#ownedSort").onchange({target:{value:"ingredients"}});assert($("#ownedResults").innerHTML.indexOf("D1")<$("#ownedResults").innerHTML.indexOf("B1"));assert($("#ownedResults").innerHTML.includes("원료 사용 7병"));
+ $("#ownedSearch").oninput({target:{value:"충만함"}});assert($("#ownedResults").innerHTML.includes("D1"));assert(!$("#ownedResults").innerHTML.includes("B1"));
+ context.invTab="usage";runInNewContext("inventory();",context);assert($("#app").innerHTML.includes('id="usageSort"'));assert($("#usageResults").innerHTML.indexOf("기쁨")<$("#usageResults").innerHTML.indexOf("슬픔"));
+ $("#usageSort").onchange({target:{value:"ingredients"}});assert($("#usageResults").innerHTML.indexOf("슬픔")<$("#usageResults").innerHTML.indexOf("충만함"));assert($("#usageCountLabel").textContent.includes("총 개봉 5병"));
+ $("#usageSearch").oninput({target:{value:"슬픔"}});assert($("#usageResults").innerHTML.includes("슬픔"));assert(!$("#usageResults").innerHTML.includes("기쁨"));
+ assert.deepEqual(stored.map(e=>e.uid),["a","b","c","d"]);
+});

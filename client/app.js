@@ -1,7 +1,8 @@
 "use strict";
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-let checkoutAttempt=null,pendingAdd=null,renderedCatalog="",renderedQuotes="",renderedOwnListings="",renderedHistory="",codexMode="discovered",codexQuery="",sellDraft=null;
-let state={signedIn:false,admin:false,balance:null,catalog:[],quotes:[],inventory:[],ownListings:[],history:[],archive:[],receipts:[],palette:[]},route="market",filter="전체",query="",sort="default",invTab="owned",toastTimer,session=null,mixDraft=null,lastReceipt=null,cart=[],busy=false;
+let checkoutAttempt=null,pendingAdd=null,renderedCatalog="",renderedQuotes="",renderedOwnListings="",renderedHistory="",renderedInventory="",renderedUsage="",codexMode="discovered",codexQuery="",sellDraft=null;
+let ownedQuery="",ownedSort="recent",usageQuery="",usageSort="opened";
+let state={signedIn:false,admin:false,balance:null,catalog:[],quotes:[],inventory:[],ownListings:[],history:[],archive:[],receipts:[],palette:[],usageStats:[]},route="market",filter="전체",query="",sort="default",invTab="owned",toastTimer,session=null,mixDraft=null,lastReceipt=null,cart=[],busy=false;
 const categories=["전체","거래소 감정","사용자 등록","한정 감정"];
 const quoteNameKey=name=>String(name).normalize("NFKC").trim().toLowerCase().replace(/\s+/gu," ");
 const fmt=n=>Number(n).toLocaleString("ko-KR")+" E",uid=()=>crypto.randomUUID?.()||Date.now()+"-"+Math.random().toString(36).slice(2);
@@ -9,7 +10,7 @@ const reg=e=>e.id.startsWith("B")?e.id.slice(1):e.id.startsWith("S")?"L-"+e.id.s
 const dateStr=ts=>new Date(ts).toLocaleString("ko-KR",{dateStyle:"short",timeStyle:"short",timeZone:"Asia/Seoul"});
 const login=()=>accountModal(),ensureLogin=()=>{if(state.signedIn)return true;accountModal();return false};
 async function api(path,body){const response=await fetch("/api/"+path,{method:body===undefined?"GET":"POST",headers:body===undefined?{}:{"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body),credentials:"same-origin",cache:"no-store"});let data;try{data=await response.json()}catch{throw Error("거래소 연결이 원활하지 않습니다.")}if(!response.ok)throw Error(data.error||"처리 오류");return data}
-async function refresh(redraw=false){const next=await api("state"),catalogChanged=JSON.stringify(next.catalog)!==renderedCatalog,quotesChanged=JSON.stringify(next.quotes)!==renderedQuotes,listingsChanged=JSON.stringify(next.ownListings)!==renderedOwnListings,historyChanged=JSON.stringify([next.receipts,next.history])!==renderedHistory;state=next;refreshHeader();if(redraw&&!$("#dialog").open){if(route==="market"&&catalogChanged)list();else if(route==="quotes"&&quotesChanged)quotes();else if(route==="codex"&&catalogChanged)codex();else if(route==="inventory"&&invTab==="listings"&&listingsChanged)inventory();else if(route==="history"&&historyChanged)history()}return next}
+async function refresh(redraw=false){const next=await api("state"),catalogChanged=JSON.stringify(next.catalog)!==renderedCatalog,quotesChanged=JSON.stringify(next.quotes)!==renderedQuotes,listingsChanged=JSON.stringify(next.ownListings)!==renderedOwnListings,historyChanged=JSON.stringify([next.receipts,next.history])!==renderedHistory,inventoryChanged=JSON.stringify([next.inventory,next.usageStats])!==renderedInventory,usageChanged=JSON.stringify(next.usageStats)!==renderedUsage;state=next;refreshHeader();if(redraw&&!$("#dialog").open){if(route==="market"&&catalogChanged)list();else if(route==="quotes"&&quotesChanged)quotes();else if(route==="codex"&&catalogChanged)codex();else if(route==="inventory"&&invTab==="listings"&&listingsChanged)inventory();else if(route==="inventory"&&invTab==="owned"&&inventoryChanged)drawOwned();else if(route==="inventory"&&invTab==="usage"&&usageChanged)drawUsage();else if(route==="history"&&historyChanged)history()}return next}
 function headerStatus(){return state.signedIn?"공동 거래소 연결":"로그인 필요"}
 function refreshHeader(){$("#balance").textContent=state.balance===null?"시작":state.balance.toLocaleString("ko-KR");$(".balance b").hidden=!state.signedIn;$(".balance small").hidden=true;$("#ownedCount").textContent=state.inventory.length;$("#cartCount").textContent=cart.length;$("#cartCount").hidden=!cart.length;$("#adminLink").hidden=!state.admin}
 function toast(msg){const t=$("#toast");if($("#dialog").open)$("#dialog").append(t);else document.body.append(t);t.textContent=msg;$("#toast").classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("#toast").classList.remove("show"),3800)}
@@ -18,21 +19,45 @@ function pair(a,b){return `<div class="data-pair"><span>${esc(a)}</span><b>${esc
 function bottle(e,active=false,opts={}){return `<canvas class="bottle" data-bottle="${esc(e.id)}" data-active="${active?1:0}" data-uid="${esc(e.uid||"")}" data-fill="${opts.fill??1}" data-open="${opts.open?1:0}" data-live="${opts.live?1:0}" role="img" aria-label="${esc(e.name)}의 유리 감정 용기"></canvas>`}
 function getEmotion(id,uuid){return uuid?(state.inventory.find(e=>e.uid===uuid)||session?.e||mixDraft?.e):state.catalog.find(e=>e.id===id)||state.inventory.find(e=>e.id===id)||mixDraft?.e}
 function authNotice(){return state.signedIn?"":state.accountReady===false?'<div class="sign-box"><p>현재 계정 서비스를 준비하고 있습니다. 상점은 둘러볼 수 있습니다.</p></div>':'<div class="sign-box"><p>감정을 보관하려면 익명 계정이 필요합니다.</p><button class="primary wide" data-login>시작하기</button></div>'}
-function product(e,inventory=false){
+function product(e,inventory=false,metric=""){
  const kind=e.kind==="community"?"익명 등록":e.kind==="special"?"한정판":e.kind==="discovered"?"발견 감정":"";
  const visual=`<div class="visual">${kind?'<span class="kind">'+kind+'</span>':""}${bottle(e,inventory||e.revealed)}</div>`;
- const info=`<div class="product-main"><h3 class="product-name">${esc(e.name)}</h3><div class="product-bottom"><span class="price">${inventory?e.ml+" mL":fmt(e.price)}</span>${!inventory?'<span aria-hidden="true" class="product-arrow">↗</span>':""}</div></div>`;
+ const info=`<div class="product-main"><h3 class="product-name">${esc(e.name)}</h3><div class="product-bottom"><span class="price">${inventory?e.ml+" mL":fmt(e.price)}</span>${!inventory?'<span aria-hidden="true" class="product-arrow">↗</span>':""}</div>${metric?'<p class="product-metric">'+esc(metric)+'</p>':""}</div>`;
  return inventory?`<article class="product"><button type="button" class="owned-detail" data-owned-detail="${esc(e.uid)}" aria-label="${esc(e.name)} 상세 보기">${visual}${info}</button><div class="inventory-actions"><button class="primary" data-use="${e.uid}">개봉</button><button data-resell="${e.uid}">판매</button></div></article>`:`<button class="product product-tap" data-detail="${e.id}" aria-label="${esc(e.name)} ${fmt(e.price)} 상세 보기">${visual}${info}</button>`;
 }
 let searchOpen=false;
+const MARKET_SORTS=[["default","기본순"],["new","신규순"],["popular","매수 많은 순"],["low","낮은 가격순"],["high","높은 가격순"],["name","가나다순"]];
+const OWNED_SORTS=[["recent","최근 보관순"],["old","오래 보관순"],["count","보유 많은 순"],["opened","개봉 많은 순"],["ingredients","원료 사용순"],["name","가나다순"]];
+const USAGE_SORTS=[["opened","개봉 많은 순"],["ingredients","원료 사용순"],["recent","최근 사용순"],["name","가나다순"]];
+function sortOptions(options,selected){return options.map(([id,label])=>`<option value="${id}" ${selected===id?"selected":""}>${label}</option>`).join("")}
+function searchSort(inputId,selectId,text,mode,options,placeholder,label){
+ return `<div class="search-sort"><input id="${inputId}" type="search" placeholder="${placeholder}" value="${esc(text)}" aria-label="${placeholder}"><select id="${selectId}" aria-label="${label}">${sortOptions(options,mode)}</select></div>`
+}
 function market(){
- $("#app").innerHTML=`<section class="market-page"><div class="market-top"><h1>감정 고르기</h1><div class="market-tools"><button class="plain-tool" data-nav="quotes">시세</button><button class="plain-tool icon-search" id="toggleSearch" aria-label="감정 검색" aria-expanded="${searchOpen}"><span class="search-icon"></span></button></div></div><div id="searchRow" ${searchOpen?"":"hidden"}><label class="search"><input id="search" type="search" placeholder="감정 이름 검색" value="${esc(query)}" aria-label="감정 검색"></label></div><div class="filter-row">${categories.map((c,i)=>`<button data-filter="${c}" class="${filter===c?"active":""}">${["전체","상점 감정","사람들의 감정","한정판"][i]}</button>`).join("")}</div><div id="editionNotice" class="edition-notice" hidden></div><div id="products" class="grid"></div></section>`;
- $("#toggleSearch").onclick=()=>{searchOpen=!searchOpen;$("#searchRow").hidden=!searchOpen;$("#toggleSearch").setAttribute("aria-expanded",searchOpen);if(searchOpen)$("#search").focus();else{query="";$("#search").value="";list()}};
- $("#search").oninput=e=>{query=e.target.value;list()};list()
+ $("#app").innerHTML=`<section class="market-page"><div class="market-top"><h1>감정 고르기</h1><div class="market-tools"><button class="plain-tool" data-nav="quotes">시세</button></div></div>${searchSort("search","marketSort",query,sort,MARKET_SORTS,"감정 이름 검색","상점 정렬")}<div class="filter-row">${categories.map((c,i)=>`<button data-filter="${c}" class="${filter===c?"active":""}" aria-pressed="${filter===c}">${["전체","상점 감정","사람들의 감정","한정판"][i]}</button>`).join("")}</div><div id="editionNotice" class="edition-notice" hidden></div><div id="marketResults" class="sort-results" role="status"></div><div id="products" class="grid"></div></section>`;
+ $("#search").oninput=e=>{query=e.target.value;list()};$("#marketSort").onchange=e=>{sort=e.target.value;list()};list()
 }
 function strip(up,down){return `<button data-nav="quotes"><span class="strip-title">${up.change>0?"상승 지수":"보합 지수"}</span><strong>${esc(up.name)} ${up.index} E</strong><span class="arrow"> · ${up.change>0?"+":""}${up.change}%</span></button><button data-nav="quotes"><span class="strip-title">${down.change<0?"하락 지수":"낮은 지수"}</span><strong>${esc(down.name)} ${down.index} E</strong><span class="arrow"> · ${down.change>0?"+":""}${down.change}%</span></button>`}
 function matchCategory(e,c){return c==="전체"||c==="거래소 감정"&&["base","discovered"].includes(e.kind)||c==="사용자 등록"&&e.kind==="community"||c==="한정 감정"&&e.kind==="special"}
-function list(){if(!$("#products"))return;renderedCatalog=JSON.stringify(state.catalog);const notice=$("#editionNotice");if(notice){const weekly=state.catalog.find(e=>e.weeklyEdition);notice.hidden=filter!=="한정 감정"||!weekly;if(!notice.hidden)notice.textContent="주간 한정판 3종 · 다음 교체 "+dateStr(weekly.availableUntil)+" (매주 월요일 0시)"}const key=query.trim().toLowerCase();let arr=state.catalog.filter(e=>matchCategory(e,filter)&&(!key||[e.name,e.desc,e.id,reg(e),e.en].some(x=>String(x).toLowerCase().includes(key))));if(sort==="low")arr.sort((a,b)=>a.price-b.price);else if(sort==="high")arr.sort((a,b)=>b.price-a.price);else arr.sort((a,b)=>({community:0,special:1,discovered:2,base:3}[a.kind]??3)-({community:0,special:1,discovered:2,base:3}[b.kind]??3));$("#products").innerHTML=arr.length?arr.map(e=>product(e)).join(""):'<div class="empty" style="grid-column:1/-1">검색 결과가 없습니다.</div>';paintAll()}
+function matchesSearch(e,q){
+ const key=quoteNameKey(q);return !key||[e.name,e.desc,e.id,e.en,...(e.components||[])].some(x=>x!=null&&quoteNameKey(x).includes(key))||(e.id&&quoteNameKey(reg(e)).includes(key))
+}
+function rankMarket(catalog,category,q,mode){
+ const kindOrder={community:0,special:1,discovered:2,base:3},baseOrder=(a,b)=>(kindOrder[a.kind]??3)-(kindOrder[b.kind]??3);
+ const recent=(a,b)=>(b.publishedAt??0)-(a.publishedAt??0)||baseOrder(a,b);
+ const name=(a,b)=>a.name.localeCompare(b.name,"ko");
+ const arr=catalog.filter(e=>matchCategory(e,category)&&matchesSearch(e,q));
+ const compare={default:baseOrder,new:recent,popular:(a,b)=>(b.recentPurchases||0)-(a.recentPurchases||0)||recent(a,b),low:(a,b)=>a.price-b.price||baseOrder(a,b),high:(a,b)=>b.price-a.price||baseOrder(a,b),name:(a,b)=>name(a,b)||baseOrder(a,b)};
+ return arr.sort(compare[mode]||baseOrder)
+}
+function list(){
+ if(!$("#products"))return;
+ renderedCatalog=JSON.stringify(state.catalog);
+ const notice=$("#editionNotice");if(notice){const weekly=state.catalog.find(e=>e.weeklyEdition);notice.hidden=filter!=="한정 감정"||!weekly;if(!notice.hidden)notice.textContent="주간 한정판 3종 · 다음 교체 "+dateStr(weekly.availableUntil)+" (매주 월요일 0시)"}
+ const arr=rankMarket(state.catalog,filter,query,sort);
+ if($("#marketResults"))$("#marketResults").textContent=arr.length+"개"+(sort==="popular"?" · 최근 7일, 같은 이름 기준":"");
+ $("#products").innerHTML=arr.length?arr.map(e=>product(e,false,sort==="popular"?"매수 "+(e.recentPurchases||0)+"병":sort==="new"&&e.publishedAt!=null?"공개 "+dateStr(e.publishedAt):"")).join(""):'<div class="empty" style="grid-column:1/-1">검색 결과가 없습니다.</div>';paintAll()
+}
 function codex(){
  renderedCatalog=JSON.stringify(state.catalog);
  const discovered=state.catalog.filter(e=>e.kind==="discovered"),base=state.catalog.filter(e=>e.kind==="base"),limited=state.catalog.filter(e=>e.kind==="special");
@@ -41,11 +66,46 @@ function codex(){
  $("#codexSearch").oninput=e=>{codexQuery=e.target.value;redraw()};redraw()
 }
 function palette(){const p=state.palette||[],slots=[...p,...Array.from({length:Math.max(0,8-p.length)},()=>({active:false,color:"#dededc",name:"미보유"}))];return `<section class="palette-card"><div class="palette" role="img" aria-label="나의 감정 색상">${slots.map(x=>`<span title="${esc(x.name)}" style="background:${x.active?x.color:"#dededc"}"></span>`).join("")}</div></section>`}
-function inventory(){if(!state.signedIn){$("#app").innerHTML='<div class="subpage">'+title("STORAGE","내 감정","")+authNotice()+'</div>';return}let content="";
- if(invTab==="owned")content=state.inventory.length?`<div class="grid">${state.inventory.map(e=>product(e,true)).join("")}</div>`:'<div class="empty"><h3>보유 감정이 없습니다.</h3><p>감정을 매수하면 보관함에 등록됩니다.</p><button class="primary" data-nav="market">감정 매수</button></div>';
+function usageByName(rows){return new Map((rows||[]).map(row=>[quoteNameKey(row.name),row]))}
+function rankOwned(items,stats,q,mode){
+ const uses=usageByName(stats),counts=new Map();
+ for(const e of items){const key=quoteNameKey(e.name);counts.set(key,(counts.get(key)||0)+1)}
+ const count=e=>counts.get(quoteNameKey(e.name))||0,stat=(e,key)=>uses.get(quoteNameKey(e.name))?.[key]||0;
+ const recent=(a,b)=>b.acquiredAt-a.acquiredAt||a.name.localeCompare(b.name,"ko");
+ const compare={recent,old:(a,b)=>a.acquiredAt-b.acquiredAt||a.name.localeCompare(b.name,"ko"),count:(a,b)=>count(b)-count(a)||recent(a,b),opened:(a,b)=>stat(b,"opened")-stat(a,"opened")||recent(a,b),ingredients:(a,b)=>stat(b,"ingredients")-stat(a,"ingredients")||recent(a,b),name:(a,b)=>a.name.localeCompare(b.name,"ko")||recent(a,b)};
+ const metric=e=>mode==="count"?"보유 "+count(e)+"병":mode==="opened"?"개봉 "+stat(e,"opened")+"병":mode==="ingredients"?"원료 사용 "+stat(e,"ingredients")+"병":"";
+ return {items:items.filter(e=>matchesSearch(e,q)).sort(compare[mode]||recent),metric}
+}
+function rankUsage(rows,q,mode){
+ const recent=(a,b)=>b.lastUsed-a.lastUsed||a.name.localeCompare(b.name,"ko"),compare={opened:(a,b)=>b.opened-a.opened||recent(a,b),ingredients:(a,b)=>b.ingredients-a.ingredients||recent(a,b),recent,name:(a,b)=>a.name.localeCompare(b.name,"ko")||recent(a,b)};
+ return rows.filter(e=>matchesSearch(e,q)).sort(compare[mode]||compare.opened)
+}
+function drawOwned(){
+ const results=$("#ownedResults");if(!results)return;
+ renderedInventory=JSON.stringify([state.inventory,state.usageStats]);
+ const {items,metric}=rankOwned(state.inventory,state.usageStats,ownedQuery,ownedSort);
+ $("#ownedCountLabel").textContent=items.length+"병"+(["opened","ingredients"].includes(ownedSort)?" · 내 전체 사용 기록 기준":"");
+ results.innerHTML=items.length?`<div class="grid">${items.map(e=>product(e,true,metric(e))).join("")}</div>`:state.inventory.length?'<div class="empty">검색 결과가 없습니다.</div>':'<div class="empty"><h3>보유 감정이 없습니다.</h3><p>감정을 매수하면 보관함에 등록됩니다.</p><button class="primary" data-nav="market">감정 매수</button></div>';
+ paintAll()
+}
+function drawUsage(){
+ const results=$("#usageResults");if(!results)return;
+ renderedUsage=JSON.stringify(state.usageStats);
+ const rows=state.usageStats||[],items=rankUsage(rows,usageQuery,usageSort);
+ $("#usageCountLabel").textContent=items.length+"종 · 총 개봉 "+rows.reduce((n,e)=>n+e.opened,0)+"병 · 조제 원료 "+rows.reduce((n,e)=>n+e.ingredients,0)+"병";
+ results.innerHTML=items.length?`<div class="usage-list">${items.map(e=>`<article class="usage-row"><strong>${esc(e.name)}</strong><div><span>개봉 <b>${e.opened}</b>병</span><span>조제 원료 <b>${e.ingredients}</b>병</span></div></article>`).join("")}</div>`:`<div class="empty">${rows.length?"검색 결과가 없습니다.":"개봉하거나 조제에 사용한 감정이 아직 없습니다."}</div>`
+}
+function inventory(){
+ if(!state.signedIn){$("#app").innerHTML='<div class="subpage">'+title("STORAGE","내 감정","")+authNotice()+'</div>';return}let content="";
+ if(invTab==="owned")content=searchSort("ownedSearch","ownedSort",ownedQuery,ownedSort,OWNED_SORTS,"보관함 검색","보관함 정렬")+'<div id="ownedCountLabel" class="sort-results" role="status"></div><div id="ownedResults"></div>';
+ if(invTab==="usage")content=searchSort("usageSearch","usageSort",usageQuery,usageSort,USAGE_SORTS,"사용한 감정 검색","사용 기록 정렬")+'<div id="usageCountLabel" class="sort-results" role="status"></div><div id="usageResults"></div>';
  if(invTab==="listings")content=listingCards();
  if(invTab==="archive")content=state.archive.length?`<div class="listing-list">${state.archive.map(x=>`<article class="listing-card"><div><h3>${esc(x.name)}</h3><p>${x.available?"개봉한 이야기":"이야기가 철회되었습니다."}</p></div><button data-story="${x.id}" ${x.available?"":"disabled"}>열람</button></article>`).join("")}</div>`:'<div class="empty">개봉한 사용자 이야기가 아직 없습니다.</div>';
- $("#app").innerHTML=`<div class="subpage">${title("STORAGE","내 감정","")}${palette()}<div class="collection-tools"><button class="primary" data-nav="mix">감정 섞기</button><button data-nav="history">거래 기록</button></div><div class="tabbar">${[["owned","보관함"],["listings","판매 기록"],["archive","이야기"]].map(([k,n])=>`<button class="${invTab===k?"active":""}" data-inv-tab="${k}">${n}</button>`).join("")}</div>${content}</div>`;paintAll()}
+ $("#app").innerHTML=`<div class="subpage">${title("STORAGE","내 감정","")}${palette()}<div class="collection-tools"><button class="primary" data-nav="mix">감정 섞기</button><button data-nav="history">거래 기록</button></div><div class="tabbar">${[["owned","보관함"],["usage","사용 기록"],["listings","판매 기록"],["archive","이야기"]].map(([k,n])=>`<button class="${invTab===k?"active":""}" aria-pressed="${invTab===k}" data-inv-tab="${k}">${n}</button>`).join("")}</div>${content}</div>`;
+ if(invTab==="owned"){$("#ownedSearch").oninput=e=>{ownedQuery=e.target.value;drawOwned()};$("#ownedSort").onchange=e=>{ownedSort=e.target.value;drawOwned()};drawOwned()}
+ else if(invTab==="usage"){$("#usageSearch").oninput=e=>{usageQuery=e.target.value;drawUsage()};$("#usageSort").onchange=e=>{usageSort=e.target.value;drawUsage()};drawUsage()}
+ else paintAll()
+}
 function listingCards(){
  renderedOwnListings=JSON.stringify(state.ownListings);const status={pending:"검수 대기",listed:"진열 중",sold:"판매 완료",rejected:"반려",removed:"철회"};
  return state.ownListings.length?`<div class="listing-list">${state.ownListings.map(l=>`<article class="listing-card own-listing"><div><span class="chip">${status[l.status]||l.status}${l.auto_acquired?" · 거래소 매입":""}</span><h3>${esc(l.name)}</h3><p>${dateStr(l.submitted_at)}${l.status==="listed"&&!l.auto_acquired?" · 자동 매입 예정 "+dateStr(l.approved_at+259200000):""}</p></div>${["pending","listed","sold"].includes(l.status)?`<button data-withdraw="${esc(l.id)}">철회</button>`:""}${l.approved_at!=null?`<div class="listing-documents"><button data-listing-proof="registration" data-listing-id="${esc(l.id)}">감정 등록증</button>${l.auto_acquired||(l.sold_at!=null&&l.sale_paid!=null)?`<button data-listing-proof="sale" data-listing-id="${esc(l.id)}">매각 확인증</button>`:""}</div>`:""}</article>`).join("")}</div>`:'<div class="empty">등록한 감정이 없습니다.</div>'
@@ -305,7 +365,7 @@ function accountModal(){
  modal(modalHead("계정 관리")+'<div class="panel auth-panel"><h2>내 계정</h2>'+pair("보유 잔액",fmt(state.balance))+'<div class="collection-tools"><button data-nav="history">거래 기록</button><button data-nav="quotes">감정 시세</button></div><p class="muted">다른 기기에서 같은 보관함을 이용하려면 복구 코드를 입력하십시오. 코드는 서버에 평문으로 저장되지 않습니다.</p><button class="wide" id="rotateRecovery">새 복구 코드 발급</button><p class="muted">발급 시 기존 복구 코드와 다른 기기의 로그인이 만료됩니다.</p>'+(state.admin?'<button class="primary wide" data-nav="admin">관리자 검수</button>':'<button class="wide" id="claimAdmin">관리자 등록</button>')+'<button class="wide quiet" id="logout" style="margin-top:12px">로그아웃</button><p class="muted">E는 가상 화폐입니다. 실제 결제·환금은 없으며 감정 체험은 예술적 설정입니다.</p></div>');
  $("#rotateRecovery").onclick=()=>{modal(modalHead("복구 코드 교체 확인")+'<div class="panel auth-panel"><p>기존 코드와 다른 기기의 로그인은 더 이상 사용할 수 없게 됩니다. 새 복구 코드를 안전한 곳에 저장하십시오.</p><div class="detail-actions"><button data-close>취소</button><button class="primary" id="rotateConfirm">교체하기</button></div></div>');$("#rotateConfirm").onclick=async()=>{try{const r=await api("auth/rotate",{});showRecovery(r.recovery,"복구 코드 교체 완료")}catch(e){toast(e.message)}}};
  if($("#claimAdmin"))$("#claimAdmin").onclick=()=>{modal(modalHead("관리자 등록")+'<form id="adminClaimForm" class="panel auth-panel"><div class="field"><label for="adminCode">운영자 등록 코드</label><input id="adminCode" type="password" autocomplete="off" required></div><button type="submit" class="primary wide">관리자로 등록</button><p class="muted">배포자가 Cloudflare에서 설정한 비공개 코드입니다. 관리자 등록은 한 계정에만 가능합니다.</p></form>');$("#adminClaimForm").onsubmit=async ev=>{ev.preventDefault();try{await api("auth/claim",{code:$("#adminCode").value});await refresh();closeDialog();navigate("admin");toast("관리자 등록 완료")}catch(e){toast(e.message)}}};
- $("#logout").onclick=async()=>{try{await api("auth/logout",{});state={signedIn:false,catalog:[],quotes:[],balance:null,inventory:[],ownListings:[],history:[],archive:[],palette:[],receipts:[]};cart=[];checkoutAttempt=null;pendingAdd=null;await refresh();closeDialog();navigate("market");toast("로그아웃되었습니다.")}catch(e){toast(e.message)}};
+ $("#logout").onclick=async()=>{try{await api("auth/logout",{});state={signedIn:false,catalog:[],quotes:[],balance:null,inventory:[],ownListings:[],history:[],archive:[],palette:[],receipts:[]};cart=[];checkoutAttempt=null;pendingAdd=null;ownedQuery="";usageQuery="";ownedSort="recent";usageSort="opened";invTab="owned";await refresh();closeDialog();navigate("market");toast("로그아웃되었습니다.")}catch(e){toast(e.message)}};
 }
 function showRecovery(code,heading){modal(modalHead(heading)+'<div class="panel auth-panel"><h2>복구 코드를 저장하십시오.</h2><p>이 코드는 다른 기기에서 같은 계정에 접속하는 유일한 수단입니다. 다른 사람에게 공유하지 마십시오.</p><input class="recovery-code" id="newCode" readonly value="'+esc(code)+'"><button class="wide" id="copyCode">복구 코드 복사</button><p class="muted">분실하면 로그인이 유지된 기기에서 새 코드를 발급받을 수 있습니다. 모든 기기에서 로그아웃된 상태라면 복구할 수 없습니다.</p><button class="primary wide" id="continueAfterCode">시작하기</button></div>');$("#copyCode").onclick=async()=>{try{await navigator.clipboard.writeText(code);toast("복구 코드를 복사했습니다.")}catch{$("#newCode").select();toast("코드를 선택하여 직접 복사하십시오.")}};$("#continueAfterCode").onclick=afterLogin;
 }
