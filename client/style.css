@@ -223,3 +223,11 @@ dialog #toast:not(.show){display:none}dialog #toast.show{transform:translateY(0)
 .designed-receipt .receipt-colors{height:29px;margin:12px 0 17px;border-radius:3px}
 .receipt-combo{background:#f3f3f1;padding:11px;border-radius:4px;margin-bottom:15px}.receipt-combo small{font-size:10px;color:#666;font-weight:700}.receipt-combo p{font-size:12px;margin:5px 0 0;line-height:1.65}
 .receipt-foot{border-top:1px solid #bdbdb9;padding-top:11px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px;color:#777;font-size:9px}
+
+.receipt-ingredients{display:grid;gap:7px;padding:0 0 12px;border-bottom:1px dashed #c7c7c4;margin:0 0 13px}
+.receipt-ingredients .receipt-section-label{margin-bottom:3px}
+.receipt-ingredient{display:grid;grid-template-columns:13px minmax(0,1fr) auto;align-items:center;gap:7px;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.receipt-chip{width:12px;height:12px;background:#dededb;border-radius:2px}
+.receipt-ingredient b{font-size:12px}
+.receipt-reward{display:flex;justify-content:space-between;align-items:center;margin:10px 0;font-size:12px;color:#424242}
+.receipt-reward b{font-size:15px;font-variant-numeric:tabular-nums}

@@ -185,21 +185,21 @@ test("first base joy purchase raises its price by 5E; mixing returns the canonic
 test("mix client starts a single transaction immediately and shows the saved-result sheet after animation",async()=>{
  const {readFileSync}=await import("node:fs"),{runInNewContext}=await import("node:vm");
  const source=readFileSync(new URL("../client/app.js",import.meta.url),"utf8");
- const elements=new Map(),calls=[],frames=[],draws=[],timers=[];let finishMix;
+ const elements=new Map(),calls=[],frames=[],draws=[],timers=[];let finishMix,openedProof;
  const make=(extra={})=>({value:"",innerHTML:"",textContent:"",isConnected:true,hidden:false,disabled:false,...extra});
  for(const id of ["#app","#previewA","#previewB","#ratioA","#ratioB","#mixPreview"])elements.set(id,make());
  elements.set("#mixA",make({value:"a"}));elements.set("#mixB",make({value:"b"}));elements.set("#ratio",make({value:"50"}));elements.set("#customName",make());
  const dialog=make({open:false,scrollTop:90});elements.set("#dialog",dialog);
  const a={uid:"a",id:"B1",name:"기쁨",shape:0,color:"#F2C94C",ml:30},b={uid:"b",id:"B2",name:"슬픔",shape:1,color:"#7799CC",ml:30};
- const saved={uid:"result",id:"M1",name:"나만의 애틋함",desc:"행복했던 순간이 지나갔음을 알 때의 마음.",shape:2,color:"#b5b18c",ml:30};
+ const saved={uid:"result",id:"M1",name:"나만의 애틋함",desc:"행복했던 순간이 지나갔음을 알 때의 마음.",shape:2,color:"#b5b18c",ml:30},proof={id:"MIX-result",kind:"mix",items:[saved],inputs:[{name:a.name,ratio:50},{name:b.name,ratio:50}],total:0};
  const context={
   state:{inventory:[a,b],quotes:[],signedIn:true},route:"mix",mixDraft:null,busy:false,invTab:"",
   $:id=>elements.get(id),title:()=>"",authNotice:()=>"",esc:String,uid:()=>"preview",bottle:e=>'<canvas data-uid="'+e.uid+'"></canvas>',paintAll:()=>{},
   modalHead:s=>"<header>"+s+"</header>",modal:html=>{dialog.open=true;dialog.innerHTML=html;for(const match of html.matchAll(/id="([^"]+)"/g))elements.set("#"+match[1],make());elements.set("#dialog .close",make());if(html.includes('id="customName"'))elements.get("#customName").value="애틋함"},
   closeDialog:()=>{dialog.open=false},navigate:route=>{context.route=route;dialog.open=false},toast:msg=>{throw Error(msg)},refreshHeader:()=>{},
   renderCanvas:(canvas,emotion,active,opts)=>draws.push({canvas,emotion,active,opts}),performance:{now:()=>100},reduceMotion:false,requestAnimationFrame:fn=>frames.push(fn),setTimeout:fn=>timers.push(fn),
-  api:async(path,data)=>{calls.push({path,data});return new Promise(resolve=>{finishMix=()=>resolve({id:saved.uid,emotion:saved})})},
-  refresh:async()=>{context.state.inventory=[saved]}
+  api:async(path,data)=>{calls.push({path,data});return new Promise(resolve=>{finishMix=()=>resolve({id:saved.uid,emotion:saved,receipt:proof})})},
+  refresh:async()=>{context.state.inventory=[saved]},receipt:r=>{openedProof=r}
  };
  runInNewContext(source.slice(source.indexOf("function rgb("),source.indexOf("// Glass rendering:"))+"\nmix();",context);
  assert(!elements.get("#app").innerHTML.includes('id="mixBottle"'));
@@ -211,7 +211,7 @@ test("mix client starts a single transaction immediately and shows the saved-res
  frames.shift()(1600);assert.equal(draws.at(-1).opts.fill,1);assert.equal(draws.at(-1).opts.mixProgress,1);
  timers.shift()();finishMix();await promise;
  assert.equal(calls.length,1);assert.equal(context.state.inventory.length,1);assert.equal(context.route,"inventory");assert(dialog.open);assert(dialog.innerHTML.includes("조제 결과"));assert(dialog.innerHTML.includes(saved.name));assert(dialog.innerHTML.includes('data-uid="result"'));
- assert(!dialog.innerHTML.includes("등록 및 보관"));
+ assert(!dialog.innerHTML.includes("등록 및 보관"));assert(dialog.innerHTML.includes("조제 인수증 보기"));elements.get("#showMixReceipt").onclick();assert.equal(openedProof,proof);
  elements.get("#viewMix").onclick();assert(!dialog.open);
 });
 
@@ -283,4 +283,36 @@ test("codex records, use-experience return button, and receipt export render the
  runInNewContext(source.slice(source.indexOf("function receipt(r,"),source.indexOf("async function saveReceipt"))+"\nreceipt(r);var output=receiptCanvas(r);",context);
  assert(html.includes("감정 인수증"));assert(html.includes("지금이 충분한 마음"));assert(html.includes("30 mL"));assert(html.includes("100 E"));assert(html.includes("테스트 조합 안내"));
  assert.equal(context.output.width,1080);assert(context.output.height>=1350);assert(printed.includes("감정 인수증"));assert(printed.includes("충만함"));assert.equal(drawn.length,1);
+ context.r={...context.r,id:"MIX-ABCDEFGH",kind:"mix",total:0,reward:30,inputs:[{name:"기쁨",ratio:55,color:"#f2c94c"},{name:"평온",ratio:45,color:"#8bbfae"}]};
+ runInNewContext("receipt(r);var mixedExport=receiptCanvas(r);",context);
+ assert(html.includes("조제 인수증"));assert(html.includes("기쁨"));assert(html.includes("55%"));assert(html.includes("45%"));assert(html.includes("최초 발견 보상"));assert(html.includes("+30 E"));assert(html.includes("추가 조제 비용"));
+ assert(printed.includes("조제 인수증"));assert(printed.includes("55%"));assert(printed.includes("+30 E"));assert.equal(context.mixedExport.width,1080);
+});
+
+test("mix receipts record materials, ratio, result and earned reward; remain readable after use and support legacy results",async()=>{
+ const {request,DB}=fixture();
+ try{
+  const start=await request("mixer","state"),joy=start.catalog.find(e=>e.name==="기쁨"),calm=start.catalog.find(e=>e.name==="평온");
+  assert.equal((await request("mixer","checkout",{orderId:"mix-proof-buy",items:[{id:joy.id,price:joy.price},{id:calm.id,price:calm.price}]})).status,200);
+  const inventory=(await request("mixer","state")).inventory;
+  const a=inventory.find(e=>e.name==="기쁨"),b=inventory.find(e=>e.name==="평온");
+  const mix=await request("mixer","mix",{a:a.uid,b:b.uid,ratio:55});assert.equal(mix.status,200);
+  const r=mix.receipt;
+  assert.equal(r.kind,"mix");assert.equal(r.holdingId,mix.id);assert.equal(r.id,"MIX-"+mix.id);assert.equal(r.total,0);assert.equal(r.reward,30);
+  assert.deepEqual(r.inputs.map(x=>[x.name,x.ratio]),[["기쁨",55],["평온",45]]);
+  assert.equal(r.items[0].name,"충만함");assert.equal(r.items[0].color,mix.emotion.color);assert.equal(r.items[0].price,0);assert(!("scene" in r.items[0]));
+  const next=await request("mixer","state");assert.deepEqual(next.receipts.find(x=>x.id===r.id),r);assert.equal(next.receipts.length,2);
+  assert.equal((await request("other","mix-receipt?id="+mix.id)).status,404);assert.equal((await request(null,"mix-receipt?id="+mix.id)).status,401);
+  assert.equal((await request("mixer","use",{id:mix.id})).status,200);
+  assert.deepEqual((await request("mixer","mix-receipt?id="+mix.id)).receipt,r);
+  assert.equal((await request("mixer","mix",{a:a.uid,b:b.uid,ratio:55})).status,409);
+  assert.equal(DB.sqlite.prepare("SELECT count(*) n FROM actions WHERE kind='mix'").get().n,1);
+  // An old holding predates persisted mix receipts; reconstruct its accurate record
+  // even if the bottle is already opened. Do not create a new transaction/reward.
+  DB.sqlite.prepare("DELETE FROM actions WHERE id=?").run(r.id);
+  const legacy=(await request("mixer","mix-receipt?id="+mix.id)).receipt;
+  assert.equal(legacy.reward,30);assert.equal(legacy.total,0);assert.deepEqual(legacy.inputs.map(x=>[x.name,x.ratio]),[["기쁨",55],["평온",45]]);
+  assert.equal(legacy.inputs[0].color,undefined);assert.equal((await request("mixer","state")).receipts.filter(x=>x.holdingId===mix.id).length,1);
+  assert.equal((await request("mixer","state")).balance,next.balance);
+ }finally{DB.sqlite.close()}
 });
