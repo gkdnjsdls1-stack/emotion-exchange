@@ -581,3 +581,87 @@ test("a freely selected RGB color remains accurate through submission, approval,
   assert.equal((await request("color-seller","listing-receipt?id="+entry.id+"&kind=registration")).receipt.items[0].color,customColor)
  }finally{DB.sqlite.close()}
 });
+
+test("one-time existing owner reset: same login and sessions, fresh personal data, unchanged market and other users",async()=>{
+ const {readFileSync}=await import("node:fs");
+ const migration=readFileSync(new URL("../migrations/0004_reset_admin_personal_account.sql",import.meta.url),"utf8");
+ const {DB,request,raw,users,cookies,recoveries}=fixture(),sql=DB.sqlite;
+ try{
+  // Simulate an already deployed database, before the new reset migration.
+  sql.exec("DROP TABLE owner_personal_reset_20261224");
+  await request("owner","state");
+  const oldId=users.owner;
+  const second=await raw("auth/login",{code:recoveries.owner});
+  assert.equal(second.status,200);
+  const ownerStory={...submission,name:"관리자의 오래된 기록"};
+  assert.equal((await request("owner","submit",ownerStory)).status,200);
+  assert.equal((await request("owner","submit",{...submission,name:"아직 검수 전인 감정"})).status,200);
+  assert.equal((await request("seller","submit",submission)).status,200);
+  const pending=(await request("owner","admin")).pending;
+  const ownerListing=pending.find(x=>x.name===ownerStory.name).id,otherListing=pending.find(x=>x.name===submission.name).id;
+  for(const id of [ownerListing,otherListing])assert.equal((await request("owner","moderate",{id,decision:"approve"})).status,200);
+  const otherBefore=await request("buyer","state"),ownerProduct=otherBefore.catalog.find(x=>x.id==="U"+ownerListing);
+  assert.equal((await request("buyer","checkout",{orderId:"preserve-other",items:[{id:ownerProduct.id,price:ownerProduct.price}]})).status,200);
+  const ownerBefore=await request("owner","state");
+  const elements=[ownerBefore.catalog.find(x=>x.id==="U"+otherListing),ownerBefore.catalog.find(x=>x.id==="B0001"),ownerBefore.catalog.find(x=>x.name==="슬픔")];
+  assert.equal((await request("owner","checkout",{orderId:"before-reset",items:elements.map(e=>({id:e.id,price:e.price}))})).status,200);
+  const inv=(await request("owner","state")).inventory;
+  const ownedStory=inv.find(x=>x.id==="U"+otherListing);
+  assert.equal((await request("owner","use",{id:ownedStory.uid})).status,200);
+  const mixed=await request("owner","mix",{a:inv.find(x=>x.name==="기쁨").uid,b:inv.find(x=>x.name==="슬픔").uid,ratio:50});
+  assert.equal(mixed.status,200);assert.equal(mixed.discovery.first,true);
+  const beforeReset=await request("owner","state");
+  assert(beforeReset.inventory.length && beforeReset.palette.length && beforeReset.archive.length && beforeReset.receipts.length && beforeReset.history.length && beforeReset.ownListings.length && beforeReset.usageStats.length);
+  const otherState=await request("buyer","state"),sellerState=await request("seller","state"),anonymous=await request(null,"state");
+  const oldHash=sql.prepare("SELECT recovery_hash FROM identities WHERE id=?").get(oldId).recovery_hash;
+  const snapshotTables=["accounts","listings","holdings","actions","consumption","ledger","events","reports","discoveries"];
+  const snapshot=Object.fromEntries(snapshotTables.map(t=>[t,sql.prepare("SELECT * FROM "+t+" ORDER BY rowid").all()]));
+  sql.exec(migration);
+  assert.equal(sql.prepare("PRAGMA foreign_key_check").all().length,0);
+  const admin=sql.prepare("SELECT * FROM identities WHERE is_admin=1").get();
+  assert.notEqual(admin.id,oldId);assert.equal(admin.recovery_hash,oldHash);
+  assert.equal(sql.prepare("SELECT count(*) n FROM identities WHERE id=?").get(oldId).n,0);
+  assert.equal(sql.prepare("SELECT count(*) n FROM sessions WHERE user_id=?").get(admin.id).n,2);
+  assert.equal(sql.prepare("SELECT recovery_hash FROM owner_personal_reset_20261224").get().recovery_hash,null);
+  for(const t of snapshotTables){
+   const rows=sql.prepare("SELECT * FROM "+t+" ORDER BY rowid").all();
+   assert.deepEqual(t==="accounts"?rows.filter(x=>x.id!==admin.id):rows,snapshot[t],t);
+  }
+  function fresh(s){
+   assert.equal(s.signedIn,true);assert.equal(s.admin,true);assert.equal(s.balance,1000);
+   for(const k of ["inventory","palette","ownListings","history","archive","receipts","usageStats"])assert.deepEqual(s[k],[],k);
+   assert(s.catalog.every(e=>e.color==="#A0A0A0"));
+  }
+  fresh(await request("owner","state"));fresh(await raw("state",undefined,second.cookie));
+  const login=await raw("auth/login",{code:recoveries.owner});assert.equal(login.status,200);
+  fresh(await raw("state",undefined,login.cookie));
+  assert.equal((await request("owner","admin")).pending.length,1);
+  assert.equal((await request("owner","mix-receipt?id="+mixed.id)).status,404);
+  assert.equal((await request("owner","story?id="+ownedStory.uid)).status,404);
+  assert.deepEqual(await request("buyer","state"),otherState);
+  assert.deepEqual(await request("seller","state"),sellerState);
+  assert.deepEqual(await request(null,"state"),anonymous);
+  const theirBottle=otherState.inventory.find(x=>x.id==="U"+ownerListing);
+  assert.equal((await request("buyer","use",{id:theirBottle.uid})).story,ownerStory.story);
+  const freshJoy=(await request("owner","state")).catalog.find(x=>x.id==="B0001");
+  assert.equal((await request("owner","checkout",{orderId:"after-reset",items:[{id:freshJoy.id,price:freshJoy.price}]})).status,200);
+  const afterBuy=await request("owner","state");
+  sql.exec(migration);
+  assert.deepEqual(await request("owner","state"),afterBuy);
+  assert.equal(sql.prepare("SELECT id FROM identities WHERE is_admin=1").get().id,admin.id);
+ }finally{sql.close()}
+});
+
+test("owner reset migration skips fresh installations and cannot reset a later owner",async()=>{
+ const {readFileSync}=await import("node:fs"),migration=readFileSync(new URL("../migrations/0004_reset_admin_personal_account.sql",import.meta.url),"utf8");
+ const {DB,request,users}=fixture();
+ try{
+  assert.equal(DB.sqlite.prepare("SELECT old_id FROM owner_personal_reset_20261224").get().old_id,null);
+  const state=await request("owner","state"),e=state.catalog.find(e=>e.id==="B0001");
+  assert.equal((await request("owner","checkout",{orderId:"new-owner",items:[{id:e.id,price:e.price}]})).status,200);
+  const before=await request("owner","state");
+  DB.sqlite.exec(migration);
+  assert.deepEqual(await request("owner","state"),before);
+  assert.equal(DB.sqlite.prepare("SELECT id FROM identities WHERE is_admin=1").get().id,users.owner);
+ }finally{DB.sqlite.close()}
+});
