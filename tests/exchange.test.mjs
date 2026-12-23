@@ -287,6 +287,15 @@ test("codex records, use-experience return button, and receipt export render the
  runInNewContext("receipt(r);var mixedExport=receiptCanvas(r);",context);
  assert(html.includes("조제 인수증"));assert(html.includes("기쁨"));assert(html.includes("55%"));assert(html.includes("45%"));assert(html.includes("최초 발견 보상"));assert(html.includes("+30 E"));assert(html.includes("추가 조제 비용"));
  assert(printed.includes("조제 인수증"));assert(printed.includes("55%"));assert(printed.includes("+30 E"));assert.equal(context.mixedExport.width,1080);
+ context.r={id:"REG-ABCDEF123",listingId:"ABCDEF123",kind:"registration",time:234,submittedAt:123,total:30,items:[{...found,name:"직접 이름 붙인 감정",desc:"관리자 검수를 거쳐 등록된 감정입니다."}]};
+ printed=[];runInNewContext("receipt(r);var regExport=receiptCanvas(r);",context);
+ assert(html.includes("감정 등록증"));assert(html.includes("승인 일시"));assert(html.includes("등록 번호 R-ABCDEF12"));assert(html.includes("+30 E"));assert(html.includes("제출 일시"));assert(printed.includes("감정 등록증"));assert(printed.includes("등록 보상"));assert(printed.includes("+30 E"));assert.equal(context.regExport.width,1080);
+ context.r={...context.r,id:"SALE-ABCDEF123",kind:"sale",settlement:"buyer",gross:89,total:62};
+ printed=[];runInNewContext("receipt(r);var saleExport=receiptCanvas(r);",context);
+ assert(html.includes("매각 확인증"));assert(html.includes("실제 판매가"));assert(html.includes("89 E"));assert(html.includes("+62 E"));assert(html.includes("70%"));assert(printed.includes("매각 확인증"));assert(printed.includes("+62 E"));assert(printed.includes("89 E"));assert.equal(context.saleExport.width,1080);
+ context.r={...context.r,settlement:"auto",gross:undefined,total:30};
+ printed=[];runInNewContext("receipt(r);receiptCanvas(r);",context);
+ assert(html.includes("거래소 자동 매입"));assert(!html.includes("실제 판매가"));assert(printed.includes("거래소 자동 매입"));assert(printed.includes("+30 E"));assert(!printed.includes("70%"));
 });
 
 test("mix receipts record materials, ratio, result and earned reward; remain readable after use and support legacy results",async()=>{
@@ -315,4 +324,69 @@ test("mix receipts record materials, ratio, result and earned reward; remain rea
   assert.equal(legacy.inputs[0].color,undefined);assert.equal((await request("mixer","state")).receipts.filter(x=>x.holdingId===mix.id).length,1);
   assert.equal((await request("mixer","state")).balance,next.balance);
  }finally{DB.sqlite.close()}
+});
+
+test("registration and settlement certificates reflect actual approvals and proceeds, with owner-only access and no duplicate rewards",async()=>{
+ const {request,DB,users,raw,cookies,recoveries}=fixture();
+ const get=(user,id,kind)=>request(user,"listing-receipt?id="+id+"&kind="+kind),find=(s,id,kind)=>s.receipts.find(r=>r.listingId===id&&r.kind===kind);
+ const original=Date.now,day=86400000;let clock=Date.UTC(2026,11,23,9);Date.now=()=>clock;
+ try{
+  await request("seller","submit",submission);
+  await request("seller","submit",{...submission,name:"자동 매입 감정",color:"#D9AABB",shape:4});
+  await request("seller","submit",{...submission,name:"반려 감정"});
+  const rows=(await request("owner","admin")).pending;
+  const id=rows.find(r=>r.name===submission.name).id,autoId=rows.find(r=>r.name==="자동 매입 감정").id,rejectId=rows.find(r=>r.name==="반려 감정").id;
+  assert.equal((await get("seller",id,"registration")).status,404);
+  assert.equal((await request("seller","state")).receipts.length,0);
+  clock+=1000;
+  await request("owner","moderate",{id,decision:"approve"});
+  await request("owner","moderate",{id:autoId,decision:"approve"});
+  await request("owner","moderate",{id:rejectId,decision:"reject"});
+  const state=await request("seller","state"),r=find(state,id,"registration");
+  assert.equal(state.balance,1060);assert.equal(r.id,"REG-"+id);assert.equal(r.total,30);assert.equal(r.time,clock);assert.equal(r.submittedAt,clock-1000);
+  assert.equal(r.items[0].name,submission.name);assert.equal(r.items[0].shape,submission.shape);assert.equal(r.items[0].color,submission.color);
+  assert(!JSON.stringify(r).includes(submission.story));assert(!JSON.stringify(r).includes(users.seller));
+  assert.equal((await get("seller",id,"sale")).status,404);assert.equal((await get("seller",rejectId,"registration")).status,404);
+  assert.equal((await get("owner",id,"registration")).status,404);assert.equal((await get("buyer",id,"registration")).status,404);assert.equal((await get(null,id,"registration")).status,401);
+  assert.deepEqual((await get("seller",id,"registration")).receipt,r);
+  await request("owner","moderate",{id,decision:"approve"});
+  const item=(await request("buyer","state")).catalog.find(e=>e.id==="U"+id);assert(item);
+  clock+=500;
+  assert.equal((await request("buyer","checkout",{orderId:"settle-actual",items:[{id:item.id,price:item.price}]})).status,200);
+  const after=await request("seller","state"),sale=find(after,id,"sale");
+  assert.equal(sale.id,"SALE-"+id);assert.equal(sale.settlement,"buyer");assert.equal(sale.gross,item.price);assert.equal(sale.total,Math.floor(item.price*7/10));assert.equal(sale.time,clock);
+  assert.equal(after.balance,1060+sale.total);assert(!JSON.stringify(sale).includes(users.buyer));assert(!JSON.stringify(sale).includes(submission.story));
+  assert.equal((await get("buyer",id,"sale")).status,404);
+  await request("buyer","use",{id:(await request("buyer","state")).inventory[0].uid});
+  await request("seller","withdraw",{id});
+  assert.deepEqual((await get("seller",id,"registration")).receipt,r);assert.deepEqual((await get("seller",id,"sale")).receipt,sale);
+  clock+=3*day;
+  const auto=(await get("seller",autoId,"sale")).receipt;
+  assert.equal(auto.settlement,"auto");assert.equal(auto.total,30);assert.equal(auto.gross,undefined);assert.equal(auto.time,r.time+3*day);
+  const autoItem=(await request("buyer","state")).catalog.find(e=>e.id==="U"+autoId);
+  assert.equal((await request("buyer","checkout",{orderId:"settle-auto",items:[{id:autoItem.id,price:autoItem.price}]})).status,200);
+  const final=await request("seller","state");assert.equal(final.balance,after.balance+30);assert.deepEqual(find(final,autoId,"sale"),auto);assert.equal(final.receipts.length,4);
+  const actualLedger=final.history.filter(x=>["등록 보상","판매 보상","자동 매입"].includes(x.type));
+  assert.equal(final.receipts.reduce((n,x)=>n+x.total,0),actualLedger.reduce((n,x)=>n+x.amount,0));
+  const secondDevice=await raw("auth/login",{code:recoveries.seller});
+  assert.equal(secondDevice.status,200);
+  assert.deepEqual((await raw("listing-receipt?id="+autoId+"&kind=sale",undefined,secondDevice.cookie)).receipt,auto);
+  assert.equal((await get("seller",autoId,"sale")).status,200);
+  assert.equal((await request("seller","state")).balance,final.balance);
+ }finally{Date.now=original;DB.sqlite.close()}
+});
+
+test("only eligible listing cards expose document buttons; archived documents can be opened on demand",async()=>{
+ const {readFileSync}=await import("node:fs"),{runInNewContext}=await import("node:vm");
+ const source=readFileSync(new URL("../client/app.js",import.meta.url),"utf8");
+ const base={name:"기록한 마음",submitted_at:1,approved_at:null,sold_at:null,sale_paid:null,auto_acquired:0},card=(id,status,extra={})=>({...base,id,status,...extra});
+ const elements=[],opened=[],paths=[],reg={id:"REG-accepted",listingId:"accepted",kind:"registration"},sale={id:"SALE-auto",listingId:"auto",kind:"sale"};
+ const context={state:{ownListings:[card("pending","pending"),card("rejected","rejected"),card("accepted","listed",{approved_at:2}),card("auto","listed",{approved_at:2,auto_acquired:1}),card("sold","removed",{approved_at:2,sold_at:3,sale_paid:80})],receipts:[reg]},renderedOwnListings:"",dateStr:String,esc:String,
+  receipt:r=>opened.push(r),api:async path=>{paths.push(path);return {receipt:sale}},toast:e=>{throw Error(e)}};
+ runInNewContext(source.slice(source.indexOf("function listingCards()"),source.indexOf("function quotes()"))+"\nvar markup=listingCards()",context);
+ const html=context.markup;assert(!html.includes('data-listing-proof="registration" data-listing-id="pending"'));assert(!html.includes('data-listing-proof="registration" data-listing-id="rejected"'));
+ assert(html.includes('data-listing-proof="registration" data-listing-id="accepted"'));assert(!html.includes('data-listing-proof="sale" data-listing-id="accepted"'));
+ assert(html.includes('data-listing-proof="sale" data-listing-id="auto"'));assert(html.includes('data-listing-proof="sale" data-listing-id="sold"'));
+ await runInNewContext('openListingProof("accepted","registration")',context);assert.deepEqual(opened,[reg]);assert.equal(paths.length,0);
+ await runInNewContext('openListingProof("auto","sale")',context);assert.deepEqual(opened,[reg,sale]);assert.deepEqual(paths,["listing-receipt?id=auto&kind=sale"]);
 });

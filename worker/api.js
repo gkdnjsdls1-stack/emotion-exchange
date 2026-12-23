@@ -90,13 +90,29 @@ function legacyMixReceipt(row){
  const e=heldDto(row),ratio=Number(String(e.property||"").match(/(\d+):(\d+)/)?.[1]),valid=Number.isFinite(ratio)&&ratio>=5&&ratio<=95;
  return {id:"MIX-"+row.id,kind:"mix",holdingId:row.id,time:row.acquired_at,total:0,items:[mixReceiptItem(e)],inputs:(e.components||[]).map((name,i)=>({name,ratio:valid?(i===0?ratio:100-ratio):null})),reward:Number(row.reward)||0,advice:[]}
 }
+// Listing documents are derived from the durable approval and transfer records.
+// The story and all buyer/account identifiers are intentionally excluded.
+const LISTING_PROOF_FIELDS="l.id,l.name,l.category,l.color,l.shape,l.status,l.submitted_at,l.approved_at,l.auto_acquired,l.sold_at,CASE WHEN l.auto_acquired=0 THEN h.paid END AS sale_paid";
+const LISTING_PROOF_JOIN=" FROM listings l LEFT JOIN holdings h ON h.listing_id=l.id ";
+function listingReceipts(l){
+ if(l.approved_at==null)return [];
+ const base={listingId:l.id,items:[{name:l.name,color:l.color,shape:l.shape,ml:30,kind:"community",desc:"관리자 검수를 거쳐 등록된 감정입니다."}],advice:[]};
+ const registration={...base,id:"REG-"+l.id,kind:"registration",time:l.approved_at,submittedAt:l.submitted_at,total:30};
+ // The approval and acquisition triggers credit 30 E each. A direct community
+ // purchase credits 70% of the original holding's paid amount, not today's quote.
+ // When the exchange already acquired the listing, a later buyer never pays
+ // another settlement to the original author.
+ if(l.auto_acquired)return [registration,{...base,id:"SALE-"+l.id,kind:"sale",time:l.approved_at+3*DAY,settlement:"auto",total:30}];
+ if(l.sold_at!=null&&l.sale_paid!=null)return [registration,{...base,id:"SALE-"+l.id,kind:"sale",time:l.sold_at,settlement:"buyer",gross:l.sale_paid,total:Math.floor(l.sale_paid*7/10)}];
+ return [registration]
+}
 async function stateData(db,user,admin,ts,market){
  market=market||await marketData(db,ts);
  if(!user)return {signedIn:false,admin:false,balance:null,catalog:publicCatalog(market,null),quotes:market.quotes,discoveryTotal:market.discoveryTotal,inventory:[],ownListings:[],history:[],archive:[],receipts:[]};
  const [acc,holds,own,history,archive,receipts,paletteRows,unlockedRows,legacyDiscoveries,legacyMixes]=await Promise.all([
  first(db,"SELECT balance FROM accounts WHERE id=?",user),
  all(db,"SELECT * FROM holdings WHERE user_id=? AND status='active' ORDER BY acquired_at DESC LIMIT 250",user),
- all(db,"SELECT id,name,category,color,shape,status,submitted_at,approved_at,auto_acquired FROM listings WHERE creator=? ORDER BY submitted_at DESC LIMIT 100",user),
+ all(db,"SELECT "+LISTING_PROOF_FIELDS+LISTING_PROOF_JOIN+"WHERE l.creator=? ORDER BY l.submitted_at DESC LIMIT 100",user),
  all(db,"SELECT kind AS type,name,amount,created_at AS time FROM ledger WHERE user_id=? ORDER BY id DESC LIMIT 150",user),
  all(db,"SELECT h.id,h.name,h.color,h.status,h.listing_id,l.status AS listing_status FROM holdings h JOIN listings l ON l.id=h.listing_id WHERE h.user_id=? AND h.status IN ('used','mixed') ORDER BY h.acquired_at DESC LIMIT 100",user),
  all(db,"SELECT id,receipt FROM actions WHERE user_id=? AND receipt IS NOT NULL AND kind IN ('buy','mix') ORDER BY created_at DESC LIMIT 50",user),
@@ -107,7 +123,7 @@ async function stateData(db,user,admin,ts,market){
  ]);
  const paletteRaw=[...paletteRows.map(x=>({name:x.name,color:x.color,active:x.status==="active"||(!!x.purchase_id&&["used","mixed"].includes(x.status)),time:x.acquired_at})),...own.map(x=>({name:x.name,color:x.color,active:["pending","listed"].includes(x.status)&&!x.auto_acquired,time:x.submitted_at}))].sort((a,b)=>b.time-a.time);const palette=[];for(const x of paletteRaw){const old=palette.find(q=>q.color===x.color);if(old){old.active=old.active||x.active;continue}palette.push(x)} 
  const pending=admin?Number((await first(db,"SELECT count(*) AS n FROM listings WHERE status='pending'")).n):0;
- return {signedIn:true,admin,adminPending:pending,palette:palette.slice(0,12),balance:acc.balance,catalog:publicCatalog(market,user,new Set([...unlockedRows.map(r=>r.emotion_id),...legacyDiscoveries.map(r=>DISCOVERY_PRODUCTS.get(r.name)?.id).filter(Boolean),...holds.map(heldDto).map(e=>e.discoveryId).filter(Boolean)])),quotes:market.quotes,discoveryTotal:market.discoveryTotal,inventory:holds.map(heldDto),ownListings:own,history,archive:archive.map(a=>({id:a.id,name:a.name,color:a.color,available:a.listing_status!=="removed"})),receipts:[...receipts.map(r=>JSON.parse(r.receipt)),...legacyMixes.map(legacyMixReceipt)].sort((a,b)=>b.time-a.time).slice(0,50)};
+ return {signedIn:true,admin,adminPending:pending,palette:palette.slice(0,12),balance:acc.balance,catalog:publicCatalog(market,user,new Set([...unlockedRows.map(r=>r.emotion_id),...legacyDiscoveries.map(r=>DISCOVERY_PRODUCTS.get(r.name)?.id).filter(Boolean),...holds.map(heldDto).map(e=>e.discoveryId).filter(Boolean)])),quotes:market.quotes,discoveryTotal:market.discoveryTotal,inventory:holds.map(heldDto),ownListings:own,history,archive:archive.map(a=>({id:a.id,name:a.name,color:a.color,available:a.listing_status!=="removed"})),receipts:[...receipts.map(r=>JSON.parse(r.receipt)),...legacyMixes.map(legacyMixReceipt),...own.flatMap(listingReceipts)].sort((a,b)=>b.time-a.time).slice(0,50)};
 }
 async function owned(db,user,id){const r=await first(db,"SELECT * FROM holdings WHERE id=? AND user_id=? AND status='active'",id,user);if(!r)fail("보유 중인 감정이 아니거나 이미 처리되었습니다.",409);return r}
 function recipe(a,b,r){const dom=r>=.5?a:b,sub=r>=.5?b:a;let name,desc;const known=RECIPES[a.name+"|"+b.name]||RECIPES[b.name+"|"+a.name]||RECIPES[catById(a.category)?.name+"|"+catById(b.category)?.name]||RECIPES[catById(b.category)?.name+"|"+catById(a.category)?.name];if(a.name===b.name){name=a.name+"의 농축";desc=a.name+"을 두 번 모아 그 감각이 짙어진 상태."}else if(r>=.7||r<=.3){name=sub.name+"이 살짝 스민 "+dom.name;desc=dom.name+"이 주된 마음이지만 그 안에 "+sub.name+"도 조금 남아 있는 상태."}else if(known){[name,desc]=known}else{name=a.name+"과 "+b.name+" 사이의 마음";desc=a.name+"과 "+b.name+"이 같은 순간에 공존하는 복합적인 마음."}return {name:name.slice(0,120),desc}}
@@ -132,6 +148,14 @@ async function api(request,env,identity){
     const old=await first(db,"SELECT h.*,CASE WHEN d.first_holding_id IS NOT NULL THEN 30 ELSE 0 END AS reward FROM holdings h LEFT JOIN discoveries d ON d.first_holding_id=h.id WHERE h.id=? AND h.user_id=? AND json_extract(h.emotion_json,'$.kind')='mixed'",id,user);
     if(!old)fail("보유 계정의 조제 기록을 찾을 수 없습니다.",404);
     return asJson({receipt:legacyMixReceipt(old)})
+   }
+   if(path==="/api/listing-receipt"){
+    const params=new URL(request.url).searchParams,id=clean(params.get("id"),80),kind=params.get("kind");
+    if(!["registration","sale"].includes(kind))fail("올바른 증명서 유형을 선택하십시오.");
+    const row=await first(db,"SELECT "+LISTING_PROOF_FIELDS+LISTING_PROOF_JOIN+"WHERE l.id=? AND l.creator=?",id,user);
+    const receipt=row&&listingReceipts(row).find(r=>r.kind===kind);
+    if(!receipt)fail("발급 가능한 감정 기록을 찾을 수 없습니다.",404);
+    return asJson({receipt})
    }
    if(path==="/api/story"){const id=new URL(request.url).searchParams.get("id");const h=await first(db,"SELECT h.name,h.status,h.listing_id,l.story,l.status AS listing_status FROM holdings h JOIN listings l ON l.id=h.listing_id WHERE h.id=? AND h.user_id=? AND h.status IN ('used','mixed')",id,user);if(!h)fail("개봉한 이야기만 열람할 수 있습니다.",404);return asJson({name:h.name,story:h.listing_status==="removed"?"":h.story,available:h.listing_status!=="removed"&&!!h.story,listingId:h.listing_id,holdingId:id})}
    if(path==="/api/admin"){if(!admin)fail("관리자 전용입니다.",403);const pending=await all(db,"SELECT id,name,story,category,color,submitted_at FROM listings WHERE status='pending' ORDER BY submitted_at ASC LIMIT 150");const reports=await all(db,"SELECT r.id,r.reason,r.created_at,r.listing_id,l.name,l.story,l.status FROM reports r JOIN listings l ON l.id=r.listing_id WHERE r.resolved=0 ORDER BY r.created_at ASC LIMIT 100");return asJson({pending,reports})}
