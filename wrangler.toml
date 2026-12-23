@@ -1,11 +1,11 @@
-name = "emotion-exchange-office"
+name = "emotion-exchange"
 main = "dist/server/index.js"
 compatibility_date = "2026-05-15"
 workers_dev = true
 
 [[d1_databases]]
 binding = "DB"
-database_name = "emotion-exchange-db"
+database_name = "emotion-exchange"
 database_id = "ff161dc7-eeb1-49c3-83f8-358d1ce40b06"
 migrations_dir = "migrations"
 
