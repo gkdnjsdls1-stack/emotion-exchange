@@ -110,3 +110,54 @@ test("free-form names, exact-name quotes, privacy, and stock on mobile",async()=
  delete env.AUTH_PEPPER;assert.equal((await request(null,"state")).accountReady,false);
  DB.sqlite.close()
 });
+
+test("purchased store colors are account-private, persist after opening and revert after selling every copy",async()=>{
+ const {DB,request,raw,cookies,recoveries}=fixture();
+ const find=(s,id)=>s.catalog.find(e=>e.id===id);
+ let s=await request("collector","state"),joy=find(s,"B0001"),calm=find(s,"B0002");
+ assert.equal(joy.color,"#A0A0A0");assert.equal(joy.revealed,false);
+ assert.equal((await request("collector","checkout",{orderId:"colors",items:[{id:joy.id,price:joy.price},{id:calm.id,price:calm.price},{id:calm.id,price:calm.price}]})).status,200);
+ s=await request("collector","state");
+ assert.equal(find(s,joy.id).color,"#F2C94C");assert.equal(find(s,joy.id).revealed,true);assert.equal(find(s,calm.id).color,"#8BBFAE");
+ assert.equal(find(s,"B0003").color,"#A0A0A0");
+ assert.equal(find(await request("other","state"),joy.id).revealed,false);
+ assert.equal(find(await request(null,"state"),joy.id).color,"#A0A0A0");
+ const j=s.inventory.find(e=>e.id===joy.id),copies=s.inventory.filter(e=>e.id===calm.id);
+ assert.equal((await request("collector","use",{id:j.uid})).status,200);
+ assert.equal(find(await request("collector","state"),joy.id).revealed,true);
+ await request("collector","resell",{id:copies[0].uid});
+ assert.equal(find(await request("collector","state"),calm.id).revealed,true);
+ await request("collector","resell",{id:copies[1].uid});
+ s=await request("collector","state");assert.equal(find(s,calm.id).revealed,false);assert.equal(find(s,calm.id).color,"#A0A0A0");assert.equal(find(s,joy.id).revealed,true);
+ const login=await raw("auth/login",{code:recoveries.collector});assert.equal(login.status,200);
+ s=await raw("state",undefined,login.cookie);assert.equal(find(s,joy.id).color,"#F2C94C");
+ DB.sqlite.close()
+});
+test("100 limited editions: 3 rotate at Monday midnight KST, stable dates, calendar editions preserved",async()=>{
+ const {DB,request}=fixture(),original=Date.now,day=86400000,week=7*day;
+ let ts=Date.UTC(2026,11,20,15);Date.now=()=>ts;
+ const weekly=s=>s.catalog.filter(e=>e.weeklyEdition);
+ try{
+  const seen=new Set(),names=new Set(),firstStart=ts;
+  for(let i=0;i<32;i++){
+   ts=firstStart+i*week;const s=await request(null,"state"),items=weekly(s);assert.equal(items.length,3);
+   assert.equal(new Set(items.map(e=>e.id)).size,3);assert(items.every(e=>e.availableUntil===ts+week&&e.color==="#A0A0A0"&&e.desc));
+   for(const e of items){seen.add(e.id);names.add(e.name)}
+   ts+=week-1;const last=weekly(await request(null,"state"));assert.deepEqual(last.map(e=>e.id),items.map(e=>e.id));
+   ts+=1;const next=weekly(await request(null,"state"));assert(next.every(e=>!items.some(old=>old.id===e.id)))
+  }
+  assert.equal(seen.size,95);assert.equal(names.size,95);
+  ts=Date.UTC(2026,11,20,14,59);let s=await request(null,"state");
+  assert(s.catalog.some(e=>e.id==="S0006"));assert(s.catalog.some(e=>e.id==="S0003"));assert(s.catalog.some(e=>e.id==="S0007"));
+  ts=Date.UTC(2026,11,20,15);s=await request(null,"state");
+  assert(s.catalog.some(e=>e.id==="S0002"));assert(!s.catalog.some(e=>e.id==="S0006"));
+  ts=Date.UTC(2026,11,24,15);assert((await request(null,"state")).catalog.some(e=>e.id==="S0005"));
+  ts=Date.UTC(2027,1,28,15);s=await request(null,"state");assert(!s.catalog.some(e=>["S0003","S0007"].includes(e.id)));
+  // An edition purchased before its sale ends stays intact in the buyer's inventory.
+  ts=firstStart;const item=weekly(await request("buyer","state"))[0];
+  assert.equal((await request("buyer","checkout",{orderId:"limited-edition",items:[{id:item.id,price:item.price}]})).status,200);
+  ts=firstStart+week;assert(!(await request("buyer","state")).catalog.some(e=>e.id===item.id));
+  const own=(await request("buyer","state")).inventory.find(e=>e.id===item.id);assert(own);assert.equal(own.name,item.name);assert.notEqual(own.color,"#A0A0A0");
+  assert.equal((await request("buyer","checkout",{orderId:"expired",items:[{id:item.id,price:item.price}]})).status,409);
+ }finally{Date.now=original;DB.sqlite.close()}
+});

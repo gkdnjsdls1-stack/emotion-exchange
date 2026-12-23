@@ -24,7 +24,22 @@ for(const e of SPECIALS)standardQuotes.set(nameToken(e.name),{id:"special:"+e.id
 function emotionKey(name){const token=nameToken(name);return standardQuotes.get(token)?.id||"name:"+token}
 function quoteDef(name){return standardQuotes.get(nameToken(name))||{id:emotionKey(name),name,seasonalKey:null}}
 function localKST(ts){const d=new Date(ts+9*3600000);return {weekday:d.getUTCDay(),hour:d.getUTCHours(),month:d.getUTCMonth()+1}}
-function specials(ts){const {weekday,hour,month}=localKST(ts);return SPECIALS.filter(e=>e.id==="S0001"||e.id==="S0004"||(e.id==="S0002"&&weekday===1)||(e.id==="S0003"&&[12,1,2].includes(month))||(e.id==="S0005"&&weekday===5)||(e.id==="S0006"&&weekday===0&&hour>=18)||(e.id==="S0007"&&month===12))}
+const KST_OFFSET=9*3600000,WEEK=7*DAY,EDITION_ANCHOR=Date.UTC(2026,11,21)-KST_OFFSET;
+const CALENDAR_EDITION_IDS=new Set(["S0002","S0003","S0005","S0006","S0007"]);
+const WEEKLY_EDITIONS=SPECIALS.filter(e=>!CALENDAR_EDITION_IDS.has(e.id));
+const mod=(a,n)=>((a%n)+n)%n;
+function specialWeek(ts){
+ const shifted=new Date(ts+KST_OFFSET);
+ const start=Math.floor((ts+KST_OFFSET)/DAY)*DAY-KST_OFFSET-mod(shifted.getUTCDay()+6,7)*DAY;
+ return {start,end:start+WEEK,index:Math.floor((start-EDITION_ANCHOR)/WEEK)};
+}
+function specials(ts){
+ const {weekday,hour,month}=localKST(ts),week=specialWeek(ts);
+ const d=new Date(ts+KST_OFFSET),dayEnd=(Math.floor((ts+KST_OFFSET)/DAY)+1)*DAY-KST_OFFSET,year=d.getUTCFullYear();
+ const weekItems=Array.from({length:3},(_,i)=>({...WEEKLY_EDITIONS[mod(week.index*3+i,WEEKLY_EDITIONS.length)],weeklyEdition:true,availableUntil:week.end}));
+ const calendarItems=SPECIALS.filter(e=>(e.id==="S0002"&&weekday===1)||(e.id==="S0003"&&[12,1,2].includes(month))||(e.id==="S0005"&&weekday===5)||(e.id==="S0006"&&weekday===0&&hour>=18)||(e.id==="S0007"&&month===12)).map(e=>({...e,weeklyEdition:false,availableUntil:e.id==="S0003"?Date.UTC(month===12?year+1:year,2,1)-KST_OFFSET:e.id==="S0007"?Date.UTC(year+1,0,1)-KST_OFFSET:dayEnd}));
+ return [...weekItems,...calendarItems];
+}
 async function ensure(db,user,ts){if(user)await run(db,"INSERT OR IGNORE INTO accounts(id,created_at) VALUES(?,?)",user,ts)}
 async function autoAcquire(db,ts){await run(db,"UPDATE listings SET auto_acquired=1 WHERE status='listed' AND auto_acquired=0 AND approved_at<=?",ts-3*DAY)}
 function seasonal(cat,ts){const {weekday,hour,month}=localKST(ts);if(cat==="motivation"&&weekday===1&&hour<12)return .26;if(cat==="excitement"&&weekday===5&&hour>=16)return .2;if(cat==="anxiety"&&weekday===0&&hour>=18)return .18;if(cat==="longing"&&month===12)return .13;if(cat==="calm"&&hour>=22)return .15;return 0}
@@ -43,23 +58,24 @@ async function marketData(db,ts){
  const community=publicRows.map(l=>priced({id:"U"+l.id,kind:"community",name:l.name,en:"PRIVATE STORY",type:"사용자 등록",category:emotionKey(l.name),color:l.color,shape:l.shape,desc:"개봉 후 등록자의 실제 이야기를 열람할 수 있습니다.",tag:l.auto_acquired?"거래소 매입 · 재고 1병":"익명 기탁 · 재고 1병",property:"개인 기록 · 밀봉",method:"개봉형",experience:"story",ml:30,basePrice:100,stock:1,creator:l.creator,sourceListing:l.id}));
  return {catalog:[...BASE_EMOTIONS.map(priced),...activeSpecials.map(priced),...community],quotes}
 }
-function publicCatalog(data,user){return data.catalog.map(({creator,sourceListing,...e})=>({...e,color:"#A0A0A0",mine:!!user&&creator===user}))}
+function publicCatalog(data,user,unlocked=new Set()){return data.catalog.map(({creator,sourceListing,...e})=>{const revealed=!!user&&unlocked.has(e.id);return {...e,color:revealed?e.color:"#A0A0A0",revealed,mine:!!user&&creator===user}})}
 function heldDto(row){const e=JSON.parse(row.emotion_json);return {...e,uid:row.id,price:row.paid,acquiredAt:row.acquired_at,sourceListing:row.listing_id||null,purchaseId:row.purchase_id||null,status:row.status}}
 async function stateData(db,user,admin,ts,market){
  market=market||await marketData(db,ts);
  if(!user)return {signedIn:false,admin:false,balance:null,catalog:publicCatalog(market,null),quotes:market.quotes,inventory:[],ownListings:[],history:[],archive:[],receipts:[]};
- const [acc,holds,own,history,archive,receipts,paletteRows]=await Promise.all([
+ const [acc,holds,own,history,archive,receipts,paletteRows,unlockedRows]=await Promise.all([
  first(db,"SELECT balance FROM accounts WHERE id=?",user),
  all(db,"SELECT * FROM holdings WHERE user_id=? AND status='active' ORDER BY acquired_at DESC LIMIT 250",user),
  all(db,"SELECT id,name,category,color,shape,status,submitted_at,approved_at,auto_acquired FROM listings WHERE creator=? ORDER BY submitted_at DESC LIMIT 100",user),
  all(db,"SELECT kind AS type,name,amount,created_at AS time FROM ledger WHERE user_id=? ORDER BY id DESC LIMIT 150",user),
  all(db,"SELECT h.id,h.name,h.color,h.status,h.listing_id,l.status AS listing_status FROM holdings h JOIN listings l ON l.id=h.listing_id WHERE h.user_id=? AND h.status IN ('used','mixed') ORDER BY h.acquired_at DESC LIMIT 100",user),
  all(db,"SELECT id,receipt FROM actions WHERE user_id=? AND kind='buy' ORDER BY created_at DESC LIMIT 50",user),
- all(db,"SELECT name,color,status,acquired_at FROM holdings WHERE user_id=? ORDER BY acquired_at DESC LIMIT 20",user)
+ all(db,"SELECT name,color,status,acquired_at,purchase_id FROM holdings WHERE user_id=? ORDER BY acquired_at DESC LIMIT 20",user),
+ all(db,"SELECT DISTINCT json_extract(emotion_json,'$.id') AS emotion_id FROM holdings WHERE user_id=? AND purchase_id IS NOT NULL AND status IN ('active','used','mixed')",user)
  ]);
- const paletteRaw=[...paletteRows.map(x=>({name:x.name,color:x.color,active:x.status==="active",time:x.acquired_at})),...own.map(x=>({name:x.name,color:x.color,active:["pending","listed"].includes(x.status)&&!x.auto_acquired,time:x.submitted_at}))].sort((a,b)=>b.time-a.time);const palette=[];for(const x of paletteRaw){const old=palette.find(q=>q.color===x.color);if(old){old.active=old.active||x.active;continue}palette.push(x)} 
+ const paletteRaw=[...paletteRows.map(x=>({name:x.name,color:x.color,active:x.status==="active"||(!!x.purchase_id&&["used","mixed"].includes(x.status)),time:x.acquired_at})),...own.map(x=>({name:x.name,color:x.color,active:["pending","listed"].includes(x.status)&&!x.auto_acquired,time:x.submitted_at}))].sort((a,b)=>b.time-a.time);const palette=[];for(const x of paletteRaw){const old=palette.find(q=>q.color===x.color);if(old){old.active=old.active||x.active;continue}palette.push(x)} 
  const pending=admin?Number((await first(db,"SELECT count(*) AS n FROM listings WHERE status='pending'")).n):0;
- return {signedIn:true,admin,adminPending:pending,palette:palette.slice(0,12),balance:acc.balance,catalog:publicCatalog(market,user),quotes:market.quotes,inventory:holds.map(heldDto),ownListings:own,history,archive:archive.map(a=>({id:a.id,name:a.name,color:a.color,available:a.listing_status!=="removed"})),receipts:receipts.map(r=>JSON.parse(r.receipt))};
+ return {signedIn:true,admin,adminPending:pending,palette:palette.slice(0,12),balance:acc.balance,catalog:publicCatalog(market,user,new Set(unlockedRows.map(r=>r.emotion_id))),quotes:market.quotes,inventory:holds.map(heldDto),ownListings:own,history,archive:archive.map(a=>({id:a.id,name:a.name,color:a.color,available:a.listing_status!=="removed"})),receipts:receipts.map(r=>JSON.parse(r.receipt))};
 }
 async function owned(db,user,id){const r=await first(db,"SELECT * FROM holdings WHERE id=? AND user_id=? AND status='active'",id,user);if(!r)fail("보유 중인 감정이 아니거나 이미 처리되었습니다.",409);return r}
 function recipe(a,b,r){const dom=r>=.5?a:b,sub=r>=.5?b:a;let name,desc;const known=RECIPES[a.name+"|"+b.name]||RECIPES[b.name+"|"+a.name]||RECIPES[catById(a.category)?.name+"|"+catById(b.category)?.name]||RECIPES[catById(b.category)?.name+"|"+catById(a.category)?.name];if(a.name===b.name){name=a.name+"의 농축";desc="같은 이름의 감정을 두 번 모아 농축한 마음."}else if(r>=.7||r<=.3){name=sub.name+"이 살짝 스민 "+dom.name;desc=dom.name+"을 주로 느끼면서 다른 감정도 함께 발견하는 마음."}else if(known){[name,desc]=known}else{name=a.name+"과 "+b.name+" 사이의 마음";desc="서로 다른 두 감정이 같은 순간에 머무는 복합적인 마음."}return {name:name.slice(0,120),desc}}
