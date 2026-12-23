@@ -459,3 +459,59 @@ test("mobile shop and storage controls use real sort keys, combine with search, 
  $("#usageSearch").oninput({target:{value:"슬픔"}});assert($("#usageResults").innerHTML.includes("슬픔"));assert(!$("#usageResults").innerHTML.includes("기쁨"));
  assert.deepEqual(stored.map(e=>e.uid),["a","b","c","d"]);
 });
+
+test("automatic Korean mix grammar selects particles for both batch ratios, descriptions, scenes and same-name concentration",async()=>{
+ const {request,DB}=fixture();
+ async function mix(names,ratio,id,name){
+  const s=await request("grammar","state"),items=names.map(n=>{const e=s.catalog.find(e=>e.name===n);assert(e,n);return {id:e.id,price:e.price}});
+  assert.equal((await request("grammar","checkout",{orderId:id,items})).status,200);
+  const picked=(await request("grammar","state")).inventory.filter(e=>e.purchaseId===id);
+  // Preserve the order supplied to the test even when SQLite ties timestamps.
+  const a=picked.find(e=>e.name===names[0]),b=picked.find(e=>e.name===names[1]&&e.uid!==a.uid);
+  const result=await request("grammar","mix",{a:a.uid,b:b.uid,ratio,...(name?{name}:{})});
+  assert.equal(result.status,200,result.error);return result;
+ }
+ try{
+  const minor=await mix(["안도","호기심"],20,"grammar-vowel-minor");
+  assert.equal(minor.emotion.name,"안도가 살짝 스민 호기심");assert.equal(minor.receipt.items[0].name,minor.emotion.name);
+  assert(minor.emotion.desc.startsWith("호기심이 주된 마음이지만"));assert(minor.emotion.scene.caption.includes("안도와 호기심은"));
+  const major=await mix(["안도","호기심"],80,"grammar-vowel-major");
+  assert.equal(major.emotion.name,"호기심이 살짝 스민 안도");assert(major.emotion.desc.startsWith("안도가 주된 마음이지만"));
+  const balanced=await mix(["안도","호기심"],50,"grammar-balanced");
+  assert.equal(balanced.emotion.name,"안도와 호기심 사이의 마음");assert(balanced.emotion.desc.startsWith("안도와 호기심이"));assert(balanced.emotion.scene.text.startsWith("안도가 찾아온"));
+  const reverse=await mix(["호기심","안도"],50,"grammar-reverse");
+  assert.equal(reverse.emotion.name,"호기심과 안도 사이의 마음");assert(reverse.emotion.desc.startsWith("호기심과 안도가"));assert(reverse.emotion.scene.caption.includes("호기심과 안도는"));
+  const same=await mix(["안도","안도"],50,"grammar-same-vowel");assert.equal(same.emotion.name,"안도의 농축");assert(same.emotion.desc.startsWith("안도를 두 번"));assert(same.emotion.scene.text.startsWith("안도가 한 번"));
+  const sameClosed=await mix(["호기심","호기심"],50,"grammar-same-closed");assert(sameClosed.emotion.desc.startsWith("호기심을 두 번"));assert(sameClosed.emotion.scene.text.startsWith("호기심이 한 번"));
+  // A user's own label is never rewritten solely for looking like the old typo.
+  const custom=await mix(["안도","호기심"],20,"grammar-explicit-name","안도이 살짝 스민 호기심");
+  assert.equal(custom.emotion.name,"안도이 살짝 스민 호기심");
+  assert.equal((await request("grammar","state")).inventory.find(e=>e.uid===custom.id).name,custom.emotion.name);
+  assert.equal((await request("grammar","mix-receipt?id="+custom.id)).receipt.items[0].name,custom.emotion.name);
+  const used=await request("grammar","use",{id:minor.id});assert.equal(used.emotion.name,minor.emotion.name);assert.equal(used.emotion.scene.caption,minor.emotion.scene.caption);
+ }finally{DB.sqlite.close()}
+});
+
+test("legacy bad automatic title and saved receipt are corrected at read time without new transactions or modifications to a custom name",async()=>{
+ const {request,DB,users}=fixture();
+ try{
+  const s=await request("old-grammar","state"),user=users["old-grammar"],now=Date.now();
+  const original={id:"MLEGACY",kind:"mixed",category:"name:안도이 살짝 스민 호기심",marketKey:"name:안도이 살짝 스민 호기심",name:"안도이 살짝 스민 호기심",color:"#AABBCC",shape:0,ml:30,components:["안도","호기심"],property:"혼합액 · 20:80",desc:"호기심이 주된 마음이지만 그 안에 안도도 조금 남아 있는 상태.",scene:{heading:"안도이 살짝 스민 호기심",text:"이전 체험 문구",caption:"지금 당신에게 안도과 호기심은 어떤 의미인가요?"}};
+  const add=DB.sqlite.prepare("INSERT INTO holdings(id,user_id,emotion_json,category,name,color,paid,acquired_at) VALUES(?,?,?,?,?,?,?,?)");
+  add.run("old-bottle",user,JSON.stringify(original),original.category,original.name,original.color,80,now);
+  const custom={...original,id:"MOTHER",name:"내가 직접 지은 안도의 이름",scene:{...original.scene,heading:"내가 직접 지은 안도의 이름"}};
+  add.run("old-custom",user,JSON.stringify(custom),custom.category,custom.name,custom.color,80,now);
+  const r={id:"MIX-old-bottle",kind:"mix",holdingId:"old-bottle",time:now,total:0,reward:0,advice:[],items:[{name:original.name,desc:original.desc,kind:"mixed",ml:30,color:original.color,shape:0,price:0}],inputs:[{name:"안도",ratio:20,color:"#A7BDE3"},{name:"호기심",ratio:80,color:"#C9A5E2"}]};
+  DB.sqlite.prepare("INSERT INTO actions(id,kind,user_id,total,created_at,receipt) VALUES(?,'mix',?,0,?,?)").run(r.id,user,now,JSON.stringify(r));
+  const state=await request("old-grammar","state"),fixed=state.inventory.find(e=>e.uid==="old-bottle");
+  assert.equal(fixed.name,"안도가 살짝 스민 호기심");assert.equal(fixed.scene.heading,fixed.name);assert(fixed.scene.caption.includes("안도와 호기심은"));
+  assert.equal(state.inventory.find(e=>e.uid==="old-custom").name,custom.name);
+  const proof=state.receipts.find(r=>r.holdingId==="old-bottle");assert.equal(proof.items[0].name,fixed.name);assert.equal(proof.time,r.time);assert.equal(proof.total,r.total);assert.deepEqual(proof.inputs,r.inputs);
+  assert.deepEqual((await request("old-grammar","mix-receipt?id=old-bottle")).receipt,proof);
+  assert.equal((await request("old-grammar","use",{id:"old-bottle"})).emotion.name,fixed.name);
+  // Re-reading an old receipt does not alter the original financial record.
+  assert.equal(DB.sqlite.prepare("SELECT name FROM holdings WHERE id='old-bottle'").get().name,original.name);
+  assert.equal(JSON.parse(DB.sqlite.prepare("SELECT receipt FROM actions WHERE id=?").get(r.id).receipt).items[0].name,original.name);
+  assert.equal((await request("old-grammar","state")).balance,s.balance);
+ }finally{DB.sqlite.close()}
+});

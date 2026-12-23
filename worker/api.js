@@ -32,12 +32,22 @@ for(const [key,[name,desc]] of Object.entries(RECIPES)){
  const def={id,kind:"discovered",name,en:"DISCOVERY",type:"발견 감정",category:emotionKey(name),color:blend(a.color,b.color,.5),shape:(a.shape+b.shape+1)%7,desc,property:"표준 조제액 · 50:50",method:"개봉형",experience:"compound",scene:sceneFor(name,components),ml:Math.min(30,a.ml+b.ml),basePrice:100,stock:null,components,sourceIds:sources.map(e=>e.id)};
  DISCOVERY_PRODUCTS.set(name,def);DISCOVERY_PAIRS.set(def.sourceIds.slice().sort().join("|"),def)
 }
+// Attach a Korean particle using the final Hangul syllable's jongseong.
+// For unfamiliar scripts, punctuation or symbols use the unambiguous noun 감정.
+function withParticle(value,closed,open){
+ const word=String(value??"").normalize("NFC").trim(),last=Array.from(word).at(-1)||"",code=last.codePointAt(0);
+ if(code>=0xAC00&&code<=0xD7A3)return word+((code-0xAC00)%28?closed:open);
+ if(/^[0-9]$/.test(last))return word+("013678".includes(last)?closed:open);
+ return "‘"+word+"’ 감정"+closed
+}
+// This reproduces the exact old auto-generated text, solely for legacy detection.
+function oldParticle(value,closed){return value+closed}
 function sceneFor(name,components=[],ratio){
  const found=COMPOUND_SCENES[name];if(found)return {heading:found[0],text:found[1],caption:found[2]};
  const [a="한 감정",b="다른 감정"]=components;
- if(a===b)return {heading:name,text:`${a}이 한 번 더 찾아온다. 같은 마음도 서로 다른 순간의 기억을 품을 수 있다. 두 순간을 천천히 떠올려 본다.`,caption:"같은 이름 아래 서로 다른 기억이 남을 수 있다."};
+ if(a===b)return {heading:name,text:`${withParticle(a,"이","가")} 한 번 더 찾아온다. 같은 마음도 서로 다른 순간의 기억을 품을 수 있다. 두 순간을 천천히 떠올려 본다.`,caption:"같은 이름 아래 서로 다른 기억이 남을 수 있다."};
  const dominant=Number.isFinite(ratio)&&(ratio>=70||ratio<=30),main=ratio>=50?a:b,sub=ratio>=50?b:a;
- return {heading:name,text:dominant?`${main}의 마음이 더 크게 느껴지는 하루. 그 사이에 ${sub}의 순간이 아주 작게 섞여 있다. 어느 한쪽이 꼭 사라져야 하는 것은 아니다.`:`${a}이 찾아온 순간을 떠올려 본다. 그리고 ${b}도 마음 한편에 함께 있다고 상상해 본다. 서로 다른 마음이 하나의 순간 안에 공존할 수 있다.`,caption:`지금 당신에게 ${a}과 ${b}은 어떤 의미인가요?`};
+ return {heading:name,text:dominant?`${main}의 마음이 더 크게 느껴지는 하루. 그 사이에 ${sub}의 순간이 아주 작게 섞여 있다. 어느 한쪽이 꼭 사라져야 하는 것은 아니다.`:`${withParticle(a,"이","가")} 찾아온 순간을 떠올려 본다. 그리고 ${b}도 마음 한편에 함께 있다고 상상해 본다. 서로 다른 마음이 하나의 순간 안에 공존할 수 있다.`,caption:`지금 당신에게 ${withParticle(a,"과","와")} ${withParticle(b,"은","는")} 어떤 의미인가요?`};
 }
 function qualifyingDiscovery(a,b,ratio,name){
  const def=DISCOVERY_PAIRS.get([a.id,b.id].sort().join("|"));
@@ -80,7 +90,7 @@ async function marketData(db,ts){
  return {catalog:[...BASE_EMOTIONS.map(priced),...activeSpecials.map(priced),...discovered.map(priced),...community],quotes,discoveryTotal:DISCOVERY_PRODUCTS.size}
 }
 function publicCatalog(data,user,unlocked=new Set()){return data.catalog.map(({creator,sourceListing,...e})=>{const revealed=!!user&&unlocked.has(e.id);return {...e,color:revealed?e.color:"#A0A0A0",revealed,mine:!!user&&creator===user}})}
-function heldDto(row){const e=JSON.parse(row.emotion_json);if(e.kind==="mixed"){
+function heldDto(row){const e=correctedLegacyMix(JSON.parse(row.emotion_json));if(e.kind==="mixed"){
  const ratio=Number(String(e.property||"").match(/(\d+):(\d+)/)?.[1]),def=DISCOVERY_PRODUCTS.get(e.name);
  if(!e.discoveryId&&def&&ratio>=35&&ratio<=65&&Array.isArray(e.components)&&e.components.slice().sort().join("|")===def.components.slice().sort().join("|")){e.id=def.id;e.discoveryId=def.id}
  if(!e.scene)e.scene=sceneFor(e.name,e.components,ratio)
@@ -129,10 +139,45 @@ async function stateData(db,user,admin,ts,market){
  const usageStats=[...usage.values()].sort((a,b)=>b.lastUsed-a.lastUsed||a.name.localeCompare(b.name,"ko"));
  const paletteRaw=[...paletteRows.map(x=>({name:x.name,color:x.color,active:x.status==="active"||(!!x.purchase_id&&["used","mixed"].includes(x.status)),time:x.acquired_at})),...own.map(x=>({name:x.name,color:x.color,active:["pending","listed"].includes(x.status)&&!x.auto_acquired,time:x.submitted_at}))].sort((a,b)=>b.time-a.time);const palette=[];for(const x of paletteRaw){const old=palette.find(q=>q.color===x.color);if(old){old.active=old.active||x.active;continue}palette.push(x)} 
  const pending=admin?Number((await first(db,"SELECT count(*) AS n FROM listings WHERE status='pending'")).n):0;
- return {signedIn:true,admin,adminPending:pending,palette:palette.slice(0,12),balance:acc.balance,catalog:publicCatalog(market,user,new Set([...unlockedRows.map(r=>r.emotion_id),...legacyDiscoveries.map(r=>DISCOVERY_PRODUCTS.get(r.name)?.id).filter(Boolean),...holds.map(heldDto).map(e=>e.discoveryId).filter(Boolean)])),quotes:market.quotes,discoveryTotal:market.discoveryTotal,inventory:holds.map(heldDto),usageStats,ownListings:own,history,archive:archive.map(a=>({id:a.id,name:a.name,color:a.color,available:a.listing_status!=="removed"})),receipts:[...receipts.map(r=>JSON.parse(r.receipt)),...legacyMixes.map(legacyMixReceipt),...own.flatMap(listingReceipts)].sort((a,b)=>b.time-a.time).slice(0,50)};
+ return {signedIn:true,admin,adminPending:pending,palette:palette.slice(0,12),balance:acc.balance,catalog:publicCatalog(market,user,new Set([...unlockedRows.map(r=>r.emotion_id),...legacyDiscoveries.map(r=>DISCOVERY_PRODUCTS.get(r.name)?.id).filter(Boolean),...holds.map(heldDto).map(e=>e.discoveryId).filter(Boolean)])),quotes:market.quotes,discoveryTotal:market.discoveryTotal,inventory:holds.map(heldDto),usageStats,ownListings:own,history,archive:archive.map(a=>({id:a.id,name:a.name,color:a.color,available:a.listing_status!=="removed"})),receipts:[...receipts.map(r=>correctedMixReceipt(JSON.parse(r.receipt))),...legacyMixes.map(legacyMixReceipt),...own.flatMap(listingReceipts)].sort((a,b)=>b.time-a.time).slice(0,50)};
 }
 async function owned(db,user,id){const r=await first(db,"SELECT * FROM holdings WHERE id=? AND user_id=? AND status='active'",id,user);if(!r)fail("보유 중인 감정이 아니거나 이미 처리되었습니다.",409);return r}
-function recipe(a,b,r){const dom=r>=.5?a:b,sub=r>=.5?b:a;let name,desc;const known=RECIPES[a.name+"|"+b.name]||RECIPES[b.name+"|"+a.name]||RECIPES[catById(a.category)?.name+"|"+catById(b.category)?.name]||RECIPES[catById(b.category)?.name+"|"+catById(a.category)?.name];if(a.name===b.name){name=a.name+"의 농축";desc=a.name+"을 두 번 모아 그 감각이 짙어진 상태."}else if(r>=.7||r<=.3){name=sub.name+"이 살짝 스민 "+dom.name;desc=dom.name+"이 주된 마음이지만 그 안에 "+sub.name+"도 조금 남아 있는 상태."}else if(known){[name,desc]=known}else{name=a.name+"과 "+b.name+" 사이의 마음";desc=a.name+"과 "+b.name+"이 같은 순간에 공존하는 복합적인 마음."}return {name:name.slice(0,120),desc}}
+function recipe(a,b,r,particle=withParticle){
+ const dom=r>=.5?a:b,sub=r>=.5?b:a;let name,desc;
+ const known=RECIPES[a.name+"|"+b.name]||RECIPES[b.name+"|"+a.name]||RECIPES[catById(a.category)?.name+"|"+catById(b.category)?.name]||RECIPES[catById(b.category)?.name+"|"+catById(a.category)?.name];
+ if(a.name===b.name){name=a.name+"의 농축";desc=particle(a.name,"을","를")+" 두 번 모아 그 감각이 짙어진 상태."}
+ else if(r>=.7||r<=.3){name=particle(sub.name,"이","가")+" 살짝 스민 "+dom.name;desc=particle(dom.name,"이","가")+" 주된 마음이지만 그 안에 "+sub.name+"도 조금 남아 있는 상태."}
+ else if(known){[name,desc]=known}
+ else{name=particle(a.name,"과","와")+" "+b.name+" 사이의 마음";desc=particle(a.name,"과","와")+" "+particle(b.name,"이","가")+" 같은 순간에 공존하는 복합적인 마음."}
+ // Older versions truncated free-form names mid-word. Keep legacy matching
+ // exact, but give new over-length combinations a whole, grammatical title.
+ if(particle===withParticle&&name.length>120){
+  const short=value=>Array.from(value).slice(0,38).join("")+(Array.from(value).length>38?"…":"");
+  name=a.name===b.name?"감정 ‘"+short(a.name)+"’의 농축":r>=.7||r<=.3?"감정 ‘"+short(sub.name)+"’의 흔적이 스민 ‘"+short(dom.name)+"’":"‘"+short(a.name)+"’ 감정과 ‘"+short(b.name)+"’ 감정의 조합";
+  if(name.length>120)name=a.name===b.name?"같은 감정의 농축":"두 감정의 조합";
+ }
+ return {name:name.slice(0,120),desc}
+}
+function correctedLegacyMix(e){
+ if(e.kind!=="mixed"||e.grammarVersion===2||!Array.isArray(e.components)||e.components.length!==2||!e.components.every(x=>typeof x==="string"&&x))return e;
+ const ratio=Number(String(e.property||"").match(/(\d+):(\d+)/)?.[1]);
+ if(!Number.isFinite(ratio)||ratio<5||ratio>95)return e;
+ const [a,b]=e.components.map(name=>({name,category:emotionKey(name)}));
+ const before=recipe(a,b,ratio/100,oldParticle),after=recipe(a,b,ratio/100);
+ // Never broadly replace substrings in someone else's title. A legacy title
+ // is corrected only when it exactly matches the old generated recipe.
+ const name=e.name===before.name?after.name:e.name;
+ const desc=e.desc===before.desc?after.desc:e.desc;
+ const scene=sceneFor(after.name,e.components,ratio);if(name!==after.name)scene.heading=name;
+ return {...e,name,desc,scene,...(name!==e.name?{category:emotionKey(name),marketKey:emotionKey(name)}:{})}
+}
+function correctedMixReceipt(r){
+ if(r.kind!=="mix"||r.grammarVersion===2||r.inputs?.length!==2||r.items?.length!==1)return r;
+ const ratio=r.inputs[0].ratio;
+ if(typeof ratio!=="number"||!Number.isFinite(ratio)||ratio+r.inputs[1].ratio!==100)return r;
+ const old=r.items[0],e=correctedLegacyMix({...old,kind:"mixed",components:r.inputs.map(x=>x.name),property:"혼합액 · "+ratio+":"+(100-ratio)});
+ return {...r,items:[{...old,name:e.name,desc:e.desc}]}
+}
 function blend(a,b,r){const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));return "#"+rgb(a).map((x,i)=>Math.round(x*r+rgb(b)[i]*(1-r)).toString(16).padStart(2,"0")).join("")}
 function cartAdvice(items){const set=new Set(items.map(e=>e.category));return CART_RULES.filter(([a,b])=>set.has(a)&&set.has(b)).map(x=>x[2])}
 function toHolding(e){const {creator,sourceListing,mine,stock,basePrice,recentPurchases,...out}=e;return out}
@@ -150,7 +195,7 @@ async function api(request,env,identity){
    if(path==="/api/mix-receipt"){
     const id=clean(new URL(request.url).searchParams.get("id"),80);
     const row=await first(db,"SELECT receipt FROM actions WHERE id=? AND user_id=? AND kind='mix'","MIX-"+id,user);
-    if(row?.receipt)return asJson({receipt:JSON.parse(row.receipt)});
+    if(row?.receipt)return asJson({receipt:correctedMixReceipt(JSON.parse(row.receipt))});
     const old=await first(db,"SELECT h.*,CASE WHEN d.first_holding_id IS NOT NULL THEN 30 ELSE 0 END AS reward FROM holdings h LEFT JOIN discoveries d ON d.first_holding_id=h.id WHERE h.id=? AND h.user_id=? AND json_extract(h.emotion_json,'$.kind')='mixed'",id,user);
     if(!old)fail("보유 계정의 조제 기록을 찾을 수 없습니다.",404);
     return asJson({receipt:legacyMixReceipt(old)})
@@ -199,10 +244,10 @@ async function api(request,env,identity){
    const [ha,hb]=await Promise.all([owned(db,user,a),owned(db,user,b)]),ea=heldDto(ha),eb=heldDto(hb),r=ratio/100,rec=recipe(ea,eb,r);const name=clean(body.name||rec.name,120);validateText(name);
    const def=qualifyingDiscovery(ea,eb,ratio,name),components=[ea.name,eb.name];
    const scene=sceneFor(rec.name,components,ratio);if(name!==rec.name)scene.heading=name;
-   const e={id:def?.id||"M"+uid().slice(0,8),kind:"mixed",category:emotionKey(name),marketKey:emotionKey(name),name,en:"COMPOUND",type:"조제 감정",shape:(ea.shape+eb.shape+1)%7,color:blend(ea.color,eb.color,r),desc:rec.desc,property:"혼합액 · "+ratio+":"+(100-ratio),method:"개봉형",experience:"compound",scene,ml:Math.min(30,ea.ml+eb.ml),price:Math.round((ha.paid+hb.paid)/2),components,...(def?{discoveryId:def.id}:{})};
+   const e={id:def?.id||"M"+uid().slice(0,8),kind:"mixed",grammarVersion:2,category:emotionKey(name),marketKey:emotionKey(name),name,en:"COMPOUND",type:"조제 감정",shape:(ea.shape+eb.shape+1)%7,color:blend(ea.color,eb.color,r),desc:rec.desc,property:"혼합액 · "+ratio+":"+(100-ratio),method:"개봉형",experience:"compound",scene,ml:Math.min(30,ea.ml+eb.ml),price:Math.round((ha.paid+hb.paid)/2),components,...(def?{discoveryId:def.id}:{})};
    const id=uid(),stmts=[dbp(db,"INSERT INTO consumption(holding_id,user_id,kind,created_at) VALUES(?,?,'mixed',?)",a,user,ts),dbp(db,"INSERT INTO consumption(holding_id,user_id,kind,created_at) VALUES(?,?,'mixed',?)",b,user,ts),dbp(db,"INSERT INTO holdings(id,user_id,emotion_json,category,name,color,paid,acquired_at) VALUES(?,?,?,?,?,?,?,?)",id,user,JSON.stringify(e),e.category,e.name,e.color,e.price,ts),dbp(db,"INSERT INTO ledger(user_id,kind,name,amount,created_at) VALUES(?,'조제',?,0,?)",user,name,ts)];
    if(def)stmts.push(dbp(db,"INSERT OR IGNORE INTO discoveries(name,discoverer,first_holding_id,discovered_at) VALUES(?,?,?,?)",name,user,id,ts));
-   const receipt={id:"MIX-"+id,kind:"mix",holdingId:id,time:ts,total:0,items:[mixReceiptItem(e)],inputs:[{name:ea.name,ratio,color:ea.color,ml:ea.ml},{name:eb.name,ratio:100-ratio,color:eb.color,ml:eb.ml}],reward:0,advice:[]};
+   const receipt={id:"MIX-"+id,kind:"mix",grammarVersion:2,holdingId:id,time:ts,total:0,items:[mixReceiptItem(e)],inputs:[{name:ea.name,ratio,color:ea.color,ml:ea.ml},{name:eb.name,ratio:100-ratio,color:eb.color,ml:eb.ml}],reward:0,advice:[]};
    stmts.push(dbp(db,"INSERT INTO actions(id,kind,user_id,total,created_at,receipt) VALUES(?,'mix',?,0,?,json_set(?,'$.reward',CASE WHEN EXISTS(SELECT 1 FROM discoveries WHERE first_holding_id=?) THEN 30 ELSE 0 END))",receipt.id,user,ts,JSON.stringify(receipt),id));
    await db.batch(stmts);
    const record=await first(db,"SELECT receipt FROM actions WHERE id=? AND user_id=?",receipt.id,user),savedReceipt=JSON.parse(record.receipt),firstDiscovery=savedReceipt.reward>0;
