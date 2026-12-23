@@ -18,7 +18,7 @@ function fixture(){
  }
  return {DB,request,raw,users,cookies,recoveries,env}
 }
-const submission={name:"오후의 가벼운 발걸음",story:"퇴근길에 작은 화분을 보고 오래 걸었던 골목의 잔잔한 기억이 떠오른 이야기입니다.",category:"calm",color:"#88BB99",shape:1,consent:true};
+const submission={name:"오후의 가벼운 발걸음",story:"퇴근길에 작은 화분을 보고 오래 걸었던 골목의 잔잔한 기억이 떠오른 이야기입니다.",color:"#88BB99",shape:1,consent:true};
 test("shared market, moderator gating, account funds, sealed story, one-copy checkout, reporting",async()=>{const {request,DB}=fixture();
  assert.equal((await request(null,"state")).signedIn,false);assert.equal((await request(null,"submit",submission)).status,401);
  assert.equal((await request("seller","submit",{...submission,story:"씨발 ".repeat(15)})).status,400);
@@ -80,4 +80,33 @@ test("public browsing, secret-code accounts, cross-device sync, forged identity 
  assert.equal((await raw("auth/login",{code:recoveries.buyer})).status,401);
  assert.equal((await raw("auth/login",{code:rotate.recovery})).status,200);
  await raw("auth/logout",{},cookies.buyer);assert.equal((await raw("state",undefined,cookies.buyer)).signedIn,false);DB.sqlite.close()
+});
+
+test("free-form names, exact-name quotes, privacy, and stock on mobile",async()=>{
+ const {DB,request,env}=fixture();
+ let initial=await request(null,"state");
+ assert.equal(initial.accountReady,true);
+ assert(initial.quotes.every(q=>!("color" in q)));
+ assert(initial.catalog.every(e=>e.color==="#A0A0A0"));
+ let originalCalm=initial.quotes.find(q=>q.id==="calm");
+ await request("seller","submit",{...submission,name:"지루함"});
+ await request("seller","submit",{...submission,name:"  지루함  ",category:"calm"});
+ const long="지루함이 사라진 순간 처음 느껴보는 아주 낯설고 이름 붙이기 어려운 마음";
+ await request("seller","submit",{...submission,name:long});
+ assert(!(await request(null,"state")).quotes.some(q=>q.name==="지루함"||q.name===long));
+ for(const row of (await request("owner","admin")).pending) await request("owner","moderate",{id:row.id,decision:"approve"});
+ const s=await request("buyer","state"),q=s.quotes.find(q=>q.name==="지루함");
+ assert.equal(q.id,"name:지루함");assert.equal(q.supply,2);assert.equal(q.list,2);
+ assert.equal(s.quotes.find(q=>q.name===long).supply,1);
+ assert.equal(s.quotes.find(q=>q.id==="calm").index,originalCalm.index);
+ const e=s.catalog.find(e=>e.name==="지루함");assert.equal(e.price,q.index);assert.equal(e.color,"#A0A0A0");
+ assert.equal((await request("buyer","checkout",{orderId:"customname",items:[{id:e.id,price:e.price}]})).status,200);
+ const next=await request("buyer","state"),nextQuote=next.quotes.find(q=>q.name==="지루함");
+ assert.equal(nextQuote.buy,1);assert.equal(nextQuote.supply,1);assert(nextQuote.index>q.index);
+ assert.equal(next.inventory[0].color,submission.color);
+ const longId=(await request("seller","state")).ownListings.find(x=>x.name===long).id;
+ await request("seller","withdraw",{id:longId});
+ assert(!(await request(null,"state")).quotes.some(q=>q.name===long));
+ delete env.AUTH_PEPPER;assert.equal((await request(null,"state")).accountReady,false);
+ DB.sqlite.close()
 });

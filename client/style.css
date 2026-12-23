@@ -138,3 +138,26 @@ dialog #toast:not(.show){display:none}dialog #toast.show{transform:translateY(0)
 .sell-art{display:flex;flex-direction:column;justify-content:center;align-items:center;padding:4px 0 7px}
 .sell-art canvas{height:0;min-height:0;flex:1 1 auto;width:100%}
 .sell-text{position:static;flex:0 0 auto;max-height:35px;line-height:1.4;overflow:hidden;margin:0 8px 3px;overflow-wrap:anywhere;word-break:keep-all}
+
+/* The icon and text share the same centered tracks on every viewport. */
+.nav .nav-inner button{display:grid;grid-template-rows:24px 18px;justify-items:center;align-items:center;justify-content:center;align-content:center;gap:4px;height:67px;padding:0;min-width:0}
+.nav .nav-inner button .nav-symbol{display:block;position:relative;inset:auto;transform:none;width:22px;height:22px;min-width:0;margin:0;padding:0;border:0;background:transparent;color:inherit}
+.nav .nav-inner button .nav-label{display:block;position:static;inset:auto;transform:none;margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;line-height:18px;white-space:nowrap}
+.nav .nav-inner button .nav-symbol:before,.nav .nav-inner button .nav-symbol:after{box-sizing:border-box}
+.nav #ownedCount[hidden]{display:none!important}
+.nav .shop-symbol:before{left:3px;width:16px;bottom:1px}
+.nav .shop-symbol:after{left:1px;width:20px;top:3px}
+.nav .sell-symbol:after{line-height:1;font-family:Arial,sans-serif;font-size:22px}
+.quote-overview{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:6px 0 22px;padding:13px 12px;border:1px solid #dededb;border-radius:6px;background:#fff;font-size:12px;color:#70706e}
+.quote-overview b{color:#252525}
+.quote-heading{display:flex;justify-content:space-between;padding:0 3px 9px;color:#777;font-size:12px;border-bottom:1px solid #bdbdb9}
+.quote-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:14px 3px;border-bottom:1px solid #ddd}
+.quote-name{min-width:0;display:grid;gap:6px}
+.quote-name strong{font-size:15px;line-height:1.45;overflow-wrap:anywhere;word-break:keep-all}
+.quote-name small{font-size:11px;color:#777;line-height:1.45}
+.quote-values{display:grid;gap:4px;text-align:right;font-variant-numeric:tabular-nums}
+.quote-values b{font-size:17px}.quote-values span{font-size:12px;color:#666}
+.color-swatches{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px;max-width:168px}
+.color-swatches button{min-height:30px;border:1px solid #0002;border-radius:4px;background:var(--swatch);padding:0}
+.sell-custom .color-pick{flex-wrap:wrap}
+.sell-text{max-height:45px}

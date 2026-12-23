@@ -16,6 +16,13 @@ function validateText(name,story=""){
 }
 function clean(s,max,required=true){if(typeof s!=="string")s="";s=s.normalize("NFKC").trim();if(required&&!s)fail("필수 항목을 입력하십시오.");if(s.length>max)fail("입력 가능한 길이를 초과했습니다.");return s}
 const catById=id=>CATEGORIES.find(c=>c.id===id);
+// The name is the market identifier, not a required emotional taxonomy.
+const nameToken=name=>String(name).normalize("NFKC").trim().toLowerCase().replace(/\s+/gu," ");
+const standardQuotes=new Map();
+for(const e of BASE_EMOTIONS)standardQuotes.set(nameToken(e.name),{id:e.category,name:e.name,seasonalKey:e.category});
+for(const e of SPECIALS)standardQuotes.set(nameToken(e.name),{id:"special:"+e.id,name:e.name,seasonalKey:e.category});
+function emotionKey(name){const token=nameToken(name);return standardQuotes.get(token)?.id||"name:"+token}
+function quoteDef(name){return standardQuotes.get(nameToken(name))||{id:emotionKey(name),name,seasonalKey:null}}
 function localKST(ts){const d=new Date(ts+9*3600000);return {weekday:d.getUTCDay(),hour:d.getUTCHours(),month:d.getUTCMonth()+1}}
 function specials(ts){const {weekday,hour,month}=localKST(ts);return SPECIALS.filter(e=>e.id==="S0001"||e.id==="S0004"||(e.id==="S0002"&&weekday===1)||(e.id==="S0003"&&[12,1,2].includes(month))||(e.id==="S0005"&&weekday===5)||(e.id==="S0006"&&weekday===0&&hour>=18)||(e.id==="S0007"&&month===12))}
 async function ensure(db,user,ts){if(user)await run(db,"INSERT OR IGNORE INTO accounts(id,created_at) VALUES(?,?)",user,ts)}
@@ -23,13 +30,18 @@ async function autoAcquire(db,ts){await run(db,"UPDATE listings SET auto_acquire
 function seasonal(cat,ts){const {weekday,hour,month}=localKST(ts);if(cat==="motivation"&&weekday===1&&hour<12)return .26;if(cat==="excitement"&&weekday===5&&hour>=16)return .2;if(cat==="anxiety"&&weekday===0&&hour>=18)return .18;if(cat==="longing"&&month===12)return .13;if(cat==="calm"&&hour>=22)return .15;return 0}
 async function marketData(db,ts){
  const events=await all(db,"SELECT category,kind,count(*) AS count FROM events WHERE created_at>=? GROUP BY category,kind",ts-7*DAY);
- const listed=await all(db,"SELECT category,count(*) AS count FROM listings WHERE status='listed' GROUP BY category");
- const quotes=CATEGORIES.map(c=>{const stats={buy:0,list:0,sell:0};events.filter(e=>e.category===c.id).forEach(e=>stats[e.kind]=Number(e.count));const supply=Number(listed.find(l=>l.category===c.id)?.count||0);const seasonalBonus=seasonal(c.id,ts);const adj=Math.max(.55,Math.min(1.9,1+seasonalBonus+.10*Math.log2(1+stats.buy)-.11*Math.log2(1+stats.list+stats.sell+supply)));return {...c,buy:stats.buy,list:stats.list,sell:stats.sell,supply,seasonal:Math.round(seasonalBonus*100),index:Math.round(adj*100),change:Math.round((adj-1)*100),multiplier:adj}});
- const rate=id=>quotes.find(q=>q.id===id)?.multiplier||1;
- const priced=e=>({...e,price:Math.max(20,Math.round(e.basePrice*rate(e.category)))});
+ // Only names that actually went on display can enter public quotes. Pending,
+ // rejected and withdrawn stories never introduce a new public name.
+ const listed=await all(db,"SELECT name, sum(CASE WHEN status='listed' THEN 1 ELSE 0 END) AS count FROM listings WHERE status='listed' OR (status='sold' AND sold_at>=?) GROUP BY name",ts-7*DAY);
+ const activeSpecials=specials(ts),defs=new Map([...BASE_EMOTIONS,...activeSpecials].map(e=>{const d=quoteDef(e.name);return [d.id,d]})),supplyByKey=new Map(),statsByKey=new Map();
+ for(const l of listed){const d=quoteDef(l.name);if(!defs.has(d.id))defs.set(d.id,d);supplyByKey.set(d.id,(supplyByKey.get(d.id)||0)+Number(l.count||0))}
+ for(const e of events){let stats=statsByKey.get(e.category);if(!stats){stats={buy:0,list:0,sell:0};statsByKey.set(e.category,stats)}stats[e.kind]=Number(e.count)}
+ const quotes=[...defs.values()].map(c=>{const stats=statsByKey.get(c.id)||{buy:0,list:0,sell:0};const supply=supplyByKey.get(c.id)||0;const seasonalBonus=c.seasonalKey?seasonal(c.seasonalKey,ts):0;const adj=Math.max(.55,Math.min(1.9,1+seasonalBonus+.10*Math.log2(1+stats.buy)-.11*Math.log2(1+stats.list+stats.sell+supply)));return {id:c.id,name:c.name,buy:stats.buy,list:stats.list,sell:stats.sell,supply,seasonal:Math.round(seasonalBonus*100),index:Math.round(adj*100),change:Math.round((adj-1)*100),multiplier:adj}});
+ const rates=new Map(quotes.map(q=>[q.id,q.multiplier]));
+ const priced=e=>{const marketKey=emotionKey(e.name);return {...e,marketKey,price:Math.max(20,Math.round(e.basePrice*(rates.get(marketKey)||1)))}};
  const publicRows=await all(db,"SELECT id,creator,name,category,color,shape,approved_at,auto_acquired FROM listings WHERE status='listed' ORDER BY approved_at DESC LIMIT 250");
- const community=publicRows.map(l=>priced({id:"U"+l.id,kind:"community",name:l.name,en:"PRIVATE STORY",type:"사용자 등록",category:l.category,color:l.color,shape:l.shape,desc:"개봉 후 등록자의 실제 이야기를 열람할 수 있습니다.",tag:l.auto_acquired?"거래소 매입 · 재고 1병":"익명 기탁 · 재고 1병",property:"개인 기록 · 밀봉",method:"개봉형",experience:"story",ml:30,basePrice:100,stock:1,creator:l.creator,sourceListing:l.id}));
- return {catalog:[...BASE_EMOTIONS.map(priced),...specials(ts).map(priced),...community],quotes}
+ const community=publicRows.map(l=>priced({id:"U"+l.id,kind:"community",name:l.name,en:"PRIVATE STORY",type:"사용자 등록",category:emotionKey(l.name),color:l.color,shape:l.shape,desc:"개봉 후 등록자의 실제 이야기를 열람할 수 있습니다.",tag:l.auto_acquired?"거래소 매입 · 재고 1병":"익명 기탁 · 재고 1병",property:"개인 기록 · 밀봉",method:"개봉형",experience:"story",ml:30,basePrice:100,stock:1,creator:l.creator,sourceListing:l.id}));
+ return {catalog:[...BASE_EMOTIONS.map(priced),...activeSpecials.map(priced),...community],quotes}
 }
 function publicCatalog(data,user){return data.catalog.map(({creator,sourceListing,...e})=>({...e,color:"#A0A0A0",mine:!!user&&creator===user}))}
 function heldDto(row){const e=JSON.parse(row.emotion_json);return {...e,uid:row.id,price:row.paid,acquiredAt:row.acquired_at,sourceListing:row.listing_id||null,purchaseId:row.purchase_id||null,status:row.status}}
@@ -63,7 +75,7 @@ async function api(request,env,identity){
   if(method==="POST"){if(!user)fail("로그인 후 이용하십시오.",401);sameOriginPost(request)}
   await ensure(db,user,ts);await autoAcquire(db,ts);
   if(method==="GET"){
-   if(path==="/api/state")return asJson(await stateData(db,user,admin,ts));
+   if(path==="/api/state")return asJson({...await stateData(db,user,admin,ts),accountReady:authReady(env)});
    if(!user)fail("로그인 후 이용하십시오.",401);
    if(path==="/api/story"){const id=new URL(request.url).searchParams.get("id");const h=await first(db,"SELECT h.name,h.status,h.listing_id,l.story,l.status AS listing_status FROM holdings h JOIN listings l ON l.id=h.listing_id WHERE h.id=? AND h.user_id=? AND h.status IN ('used','mixed')",id,user);if(!h)fail("개봉한 이야기만 열람할 수 있습니다.",404);return asJson({name:h.name,story:h.listing_status==="removed"?"":h.story,available:h.listing_status!=="removed"&&!!h.story,listingId:h.listing_id,holdingId:id})}
    if(path==="/api/admin"){if(!admin)fail("관리자 전용입니다.",403);const pending=await all(db,"SELECT id,name,story,category,color,submitted_at FROM listings WHERE status='pending' ORDER BY submitted_at ASC LIMIT 150");const reports=await all(db,"SELECT r.id,r.reason,r.created_at,r.listing_id,l.name,l.story,l.status FROM reports r JOIN listings l ON l.id=r.listing_id WHERE r.resolved=0 ORDER BY r.created_at ASC LIMIT 100");return asJson({pending,reports})}
@@ -71,7 +83,7 @@ async function api(request,env,identity){
   }
   const body=await jsonBody(request);if(!body||typeof body!=="object")fail("잘못된 요청입니다.");
   if(path==="/api/submit"){
-   const name=clean(body.name,120),story=clean(body.story,800),category=clean(body.category,40),color=clean(body.color,7);if(story.length<20)fail("관련 이야기를 20자 이상 적어 주십시오.");if(body.consent!==true)fail("이야기 전달 동의가 필요합니다.");if(!catById(category)||!/^#[0-9a-f]{6}$/i.test(color))fail("감정 분류 또는 색상이 올바르지 않습니다.");validateText(name,story);
+   const name=clean(body.name,120),story=clean(body.story,800),category=emotionKey(name),color=clean(body.color,7);if(story.length<20)fail("관련 이야기를 20자 이상 적어 주십시오.");if(body.consent!==true)fail("이야기 전달 동의가 필요합니다.");if(!/^#[0-9a-f]{6}$/i.test(color))fail("색상이 올바르지 않습니다.");validateText(name,story);
    await run(db,"INSERT INTO listings(id,creator,name,story,category,color,shape,submitted_at) VALUES(?,?,?,?,?,?,?,?)",uid(),user,name,story,category,color.toUpperCase(),Math.min(6,Math.max(0,Math.trunc(Number(body.shape)||0))),ts);
    return asJson({message:"검수 신청 완료. 승인 시 30 E가 입금됩니다."})
   }
@@ -84,7 +96,7 @@ async function api(request,env,identity){
    const total=items.reduce((a,b)=>a+b.price,0);
    const receipt={id:orderId,time:ts,total,items:items.map(e=>({name:e.name,color:e.color,price:e.price,ml:e.ml})),advice:cartAdvice(items)};
    const stmts=[dbp(db,"INSERT INTO actions(id,kind,user_id,total,created_at,receipt) VALUES(?,'buy',?,?,?,?)",orderId,user,total,ts,JSON.stringify(receipt))];
-   for(const e of items){const h=toHolding(e);stmts.push(dbp(db,"INSERT INTO holdings(id,user_id,listing_id,emotion_json,category,name,color,paid,acquired_at,purchase_id) VALUES(?,?,?,?,?,?,?,?,?,?)",uid(),user,e.sourceListing||null,JSON.stringify(h),e.category,e.name,e.color,e.price,ts,orderId),dbp(db,"INSERT INTO ledger(user_id,kind,name,amount,created_at) VALUES(?,'매수',?,?,?)",user,e.name,-e.price,ts),dbp(db,"INSERT INTO events(category,kind,created_at) VALUES(?,'buy',?)",e.category,ts))}
+   for(const e of items){const h=toHolding(e);stmts.push(dbp(db,"INSERT INTO holdings(id,user_id,listing_id,emotion_json,category,name,color,paid,acquired_at,purchase_id) VALUES(?,?,?,?,?,?,?,?,?,?)",uid(),user,e.sourceListing||null,JSON.stringify(h),e.marketKey,e.name,e.color,e.price,ts,orderId),dbp(db,"INSERT INTO ledger(user_id,kind,name,amount,created_at) VALUES(?,'매수',?,?,?)",user,e.name,-e.price,ts),dbp(db,"INSERT INTO events(category,kind,created_at) VALUES(?,'buy',?)",e.marketKey,ts))}
    await db.batch(stmts);return asJson({receipt})
   }
   if(path==="/api/use"){
@@ -99,7 +111,7 @@ async function api(request,env,identity){
   if(path==="/api/mix"){
    const a=clean(body.a,80),b=clean(body.b,80),ratio=Number(body.ratio);if(a===b||!Number.isFinite(ratio)||ratio<5||ratio>95||ratio%5!==0)fail("서로 다른 원료와 유효한 혼합 비율을 선택하십시오.");
    const [ha,hb]=await Promise.all([owned(db,user,a),owned(db,user,b)]),ea=heldDto(ha),eb=heldDto(hb),r=ratio/100,rec=recipe(ea,eb,r);const name=clean(body.name||rec.name,120);validateText(name);
-   const e={id:"M"+uid().slice(0,8),kind:"mixed",category:(r>=.5?ea:eb).category,name,en:"COMPOUND",type:"조제 감정",shape:(ea.shape+eb.shape+1)%7,color:blend(ea.color,eb.color,r),desc:rec.desc,property:"혼합액 · "+ratio+":"+(100-ratio),method:"개봉형",experience:"compound",ml:Math.min(30,ea.ml+eb.ml),price:Math.round((ha.paid+hb.paid)/2),components:[ea.name,eb.name]};
+   const e={id:"M"+uid().slice(0,8),kind:"mixed",category:emotionKey(name),marketKey:emotionKey(name),name,en:"COMPOUND",type:"조제 감정",shape:(ea.shape+eb.shape+1)%7,color:blend(ea.color,eb.color,r),desc:rec.desc,property:"혼합액 · "+ratio+":"+(100-ratio),method:"개봉형",experience:"compound",ml:Math.min(30,ea.ml+eb.ml),price:Math.round((ha.paid+hb.paid)/2),components:[ea.name,eb.name]};
    const id=uid();await db.batch([dbp(db,"INSERT INTO consumption(holding_id,user_id,kind,created_at) VALUES(?,?,'mixed',?)",a,user,ts),dbp(db,"INSERT INTO consumption(holding_id,user_id,kind,created_at) VALUES(?,?,'mixed',?)",b,user,ts),dbp(db,"INSERT INTO holdings(id,user_id,emotion_json,category,name,color,paid,acquired_at) VALUES(?,?,?,?,?,?,?,?)",id,user,JSON.stringify(e),e.category,e.name,e.color,e.price,ts),dbp(db,"INSERT INTO ledger(user_id,kind,name,amount,created_at) VALUES(?,'조제',?,0,?)",user,name,ts)]);return asJson({message:"조제 완료",id})
   }
   if(path==="/api/withdraw"){
@@ -112,7 +124,7 @@ async function api(request,env,identity){
   }
   if(path==="/api/moderate"){
    if(!admin)fail("관리자 전용입니다.",403);const id=clean(body.id,80),decision=body.decision;
-   if(decision==="approve")await run(db,"UPDATE listings SET status='listed',approved_at=? WHERE id=? AND status='pending'",ts,id);
+   if(decision==="approve"){const listing=await first(db,"SELECT name FROM listings WHERE id=? AND status='pending'",id);if(listing)await run(db,"UPDATE listings SET status='listed',approved_at=?,category=? WHERE id=? AND status='pending'",ts,emotionKey(listing.name),id)}
    else if(decision==="reject")await run(db,"UPDATE listings SET status='rejected',story='' WHERE id=? AND status='pending'",id);
    else if(decision==="remove"){await db.batch([dbp(db,"UPDATE listings SET status='removed',story='' WHERE id=?",id),dbp(db,"UPDATE reports SET resolved=1 WHERE listing_id=?",id)])}
    else if(decision==="dismiss")await run(db,"UPDATE reports SET resolved=1 WHERE id=?",id);
