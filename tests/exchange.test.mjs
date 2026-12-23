@@ -182,13 +182,13 @@ test("first base joy purchase raises its price by 5E; mixing returns the canonic
  }finally{DB.sqlite.close()}
 });
 
-test("mix client opens a preview sheet, cancels without spending, and opens the saved-result sheet",async()=>{
+test("mix client starts a single transaction immediately and shows the saved-result sheet after animation",async()=>{
  const {readFileSync}=await import("node:fs"),{runInNewContext}=await import("node:vm");
  const source=readFileSync(new URL("../client/app.js",import.meta.url),"utf8");
- const elements=new Map(),calls=[],frames=[],draws=[];
+ const elements=new Map(),calls=[],frames=[],draws=[],timers=[];let finishMix;
  const make=(extra={})=>({value:"",innerHTML:"",textContent:"",isConnected:true,hidden:false,disabled:false,...extra});
  for(const id of ["#app","#previewA","#previewB","#ratioA","#ratioB","#mixPreview"])elements.set(id,make());
- elements.set("#mixA",make({value:"a"}));elements.set("#mixB",make({value:"b"}));elements.set("#ratio",make({value:"50"}));
+ elements.set("#mixA",make({value:"a"}));elements.set("#mixB",make({value:"b"}));elements.set("#ratio",make({value:"50"}));elements.set("#customName",make());
  const dialog=make({open:false,scrollTop:90});elements.set("#dialog",dialog);
  const a={uid:"a",id:"B1",name:"기쁨",shape:0,color:"#F2C94C",ml:30},b={uid:"b",id:"B2",name:"슬픔",shape:1,color:"#7799CC",ml:30};
  const saved={uid:"result",id:"M1",name:"나만의 애틋함",desc:"행복했던 순간이 지나갔음을 알 때의 마음.",shape:2,color:"#b5b18c",ml:30};
@@ -197,18 +197,20 @@ test("mix client opens a preview sheet, cancels without spending, and opens the 
   $:id=>elements.get(id),title:()=>"",authNotice:()=>"",esc:String,uid:()=>"preview",bottle:e=>'<canvas data-uid="'+e.uid+'"></canvas>',paintAll:()=>{},
   modalHead:s=>"<header>"+s+"</header>",modal:html=>{dialog.open=true;dialog.innerHTML=html;for(const match of html.matchAll(/id="([^"]+)"/g))elements.set("#"+match[1],make());elements.set("#dialog .close",make());if(html.includes('id="customName"'))elements.get("#customName").value="애틋함"},
   closeDialog:()=>{dialog.open=false},navigate:route=>{context.route=route;dialog.open=false},toast:msg=>{throw Error(msg)},refreshHeader:()=>{},
-  renderCanvas:(canvas,emotion,active,opts)=>draws.push({canvas,emotion,active,opts}),performance:{now:()=>100},reduceMotion:false,requestAnimationFrame:fn=>frames.push(fn),
-  api:async(path,data)=>{calls.push({path,data});return {id:saved.uid,emotion:saved}},
+  renderCanvas:(canvas,emotion,active,opts)=>draws.push({canvas,emotion,active,opts}),performance:{now:()=>100},reduceMotion:false,requestAnimationFrame:fn=>frames.push(fn),setTimeout:fn=>timers.push(fn),
+  api:async(path,data)=>{calls.push({path,data});return new Promise(resolve=>{finishMix=()=>resolve({id:saved.uid,emotion:saved})})},
   refresh:async()=>{context.state.inventory=[saved]}
  };
  runInNewContext(source.slice(source.indexOf("const recipes="),source.indexOf("// Glass rendering:"))+"\nmix();",context);
  assert(!elements.get("#app").innerHTML.includes('id="mixBottle"'));
- elements.get("#mixPreview").onclick();assert(dialog.open);assert(dialog.innerHTML.includes("조제 결과"));assert(dialog.innerHTML.includes("애틋함"));assert.equal(dialog.scrollTop,0);
- assert(dialog.innerHTML.includes("mix-result-art"));assert.equal(calls.length,0);
+ assert(elements.get("#app").innerHTML.includes("원료 두 병이 사용되고"));
+ elements.get("#customName").value=saved.name;const promise=elements.get("#mixPreview").onclick();
+ assert(dialog.open);assert(dialog.innerHTML.includes("조제 중"));assert.equal(dialog.scrollTop,0);assert(dialog.innerHTML.includes("mix-result-art"));
+ assert.equal(calls.length,1);assert.equal(calls[0].data.name,saved.name);assert.equal(elements.get("#mixPreview").disabled,true);
+ await elements.get("#mixPreview").onclick();assert.equal(calls.length,1);
  frames.shift()(1600);assert.equal(draws.at(-1).opts.fill,1);assert.equal(draws.at(-1).opts.mixProgress,1);
- elements.get("#cancelMix").onclick();assert.equal(dialog.open,false);assert.equal(calls.length,0);assert.equal(context.state.inventory.length,2);
- elements.get("#mixPreview").onclick();elements.get("#customName").value=saved.name;
- await elements.get("#saveMix").onclick();assert.equal(calls.length,1);assert.equal(calls[0].data.name,saved.name);
- assert.equal(context.route,"inventory");assert(dialog.open);assert(dialog.innerHTML.includes("조제 완료"));assert(dialog.innerHTML.includes(saved.name));assert(dialog.innerHTML.includes('data-uid="result"'));
+ timers.shift()();finishMix();await promise;
+ assert.equal(calls.length,1);assert.equal(context.state.inventory.length,1);assert.equal(context.route,"inventory");assert(dialog.open);assert(dialog.innerHTML.includes("조제 결과"));assert(dialog.innerHTML.includes(saved.name));assert(dialog.innerHTML.includes('data-uid="result"'));
+ assert(!dialog.innerHTML.includes("등록 및 보관"));
  elements.get("#viewMix").onclick();assert(!dialog.open);
 });

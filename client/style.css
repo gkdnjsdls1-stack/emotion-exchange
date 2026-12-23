@@ -185,3 +185,7 @@ dialog #toast:not(.show){display:none}dialog #toast.show{transform:translateY(0)
 .mix-result-body p.mix-error{margin:10px 0 0;font-size:13px;line-height:1.5;color:#9b2525}
 .mix-pickers>*{min-width:0}
 .mix-pickers select{max-width:100%;text-overflow:ellipsis}
+.mix-name-option{margin:0 0 14px;font-size:13px;color:#666}
+.mix-name-option summary{cursor:pointer;padding:6px 0}
+.mix-name-option .field{margin:7px 0 0}
+.mix-name-option .field label{font-size:12px}

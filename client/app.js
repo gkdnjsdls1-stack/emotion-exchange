@@ -77,42 +77,46 @@ function rgb(hex){return [parseInt(hex.slice(1,3),16),parseInt(hex.slice(3,5),16
 function blend(a,b,r){return "#"+rgb(a).map((v,i)=>Math.round(v*r+rgb(b)[i]*(1-r)).toString(16).padStart(2,"0")).join("")}
 function mix(){
  mixDraft=null;const arr=state.inventory;if(!state.signedIn){$("#app").innerHTML='<div class="subpage">'+title("COMPOUNDING LAB","감정 조제","계정에 보관된 감정을 사용해 조제합니다.")+authNotice()+'</div>';return}
- $("#app").innerHTML=`<div class="subpage">${title("COMPOUNDING LAB","감정 조제","두 감정의 색과 의미를 새로운 비율로 섞습니다.")}${arr.length<2?'<div class="empty"><h3>조제에 필요한 감정이 부족합니다.</h3><p>보관함에 두 병 이상의 감정이 필요합니다.</p><button class="primary" data-nav="market">감정 매수</button></div>':`<div class="form-grid"><div class="panel"><h2>원료 선택</h2><div class="mix-pickers"><div class="field"><label for="mixA">원료 A</label><div class="mini-visual" id="previewA"></div><select id="mixA">${arr.map(e=>`<option value="${e.uid}">${esc(e.name)}</option>`).join("")}</select></div><div class="field"><label for="mixB">원료 B</label><div class="mini-visual" id="previewB"></div><select id="mixB">${arr.map((e,i)=>`<option value="${e.uid}" ${i===1?"selected":""}>${esc(e.name)}</option>`).join("")}</select></div></div><div class="field"><label for="ratio">혼합 비율</label><input type="range" min="5" max="95" step="5" value="50" id="ratio"><div class="range-labels"><span id="ratioA">A 50%</span><span id="ratioB">B 50%</span></div></div><div class="notice">조제 확정 시 두 병이 차감되고 복합 감정 한 병이 생성됩니다. 사용자 이야기 원료는 받은 이야기에서 열람할 수 있습니다. 조합은 예술적 해석입니다.</div><button class="primary wide" style="margin-top:16px" id="mixPreview">조제하기</button></div></div>`}</div>`;if(arr.length<2)return;
+ $("#app").innerHTML=`<div class="subpage">${title("COMPOUNDING LAB","감정 조제","두 감정의 색과 의미를 새로운 비율로 섞습니다.")}${arr.length<2?'<div class="empty"><h3>조제에 필요한 감정이 부족합니다.</h3><p>보관함에 두 병 이상의 감정이 필요합니다.</p><button class="primary" data-nav="market">감정 매수</button></div>':`<div class="form-grid"><div class="panel"><h2>원료 선택</h2><div class="mix-pickers"><div class="field"><label for="mixA">원료 A</label><div class="mini-visual" id="previewA"></div><select id="mixA">${arr.map(e=>`<option value="${e.uid}">${esc(e.name)}</option>`).join("")}</select></div><div class="field"><label for="mixB">원료 B</label><div class="mini-visual" id="previewB"></div><select id="mixB">${arr.map((e,i)=>`<option value="${e.uid}" ${i===1?"selected":""}>${esc(e.name)}</option>`).join("")}</select></div></div><div class="field"><label for="ratio">혼합 비율</label><input type="range" min="5" max="95" step="5" value="50" id="ratio"><div class="range-labels"><span id="ratioA">A 50%</span><span id="ratioB">B 50%</span></div></div><details class="mix-name-option"><summary>새 감정 이름 직접 지정 (선택)</summary><div class="field"><label for="customName">감정 이름</label><input id="customName" maxlength="120" placeholder="비워 두면 자동으로 정해집니다"></div></details><div class="notice">조제하기를 누르면 원료 두 병이 사용되고, 새 감정 한 병이 자동으로 보관됩니다. 조제 후에는 원료를 되돌릴 수 없습니다.</div><button class="primary wide" style="margin-top:16px" id="mixPreview">조제하기</button></div></div>`}</div>`;if(arr.length<2)return;
  const get=()=>[arr.find(e=>e.uid===$("#mixA").value),arr.find(e=>e.uid===$("#mixB").value)];
  function change(){
   mixDraft=null;const [a,b]=get();$("#previewA").innerHTML=bottle(a,true);$("#previewB").innerHTML=bottle(b,true);
   const r=+$("#ratio").value;$("#ratioA").textContent="A "+r+"%";$("#ratioB").textContent="B "+(100-r)+"%";
-  $("#mixPreview").disabled=a.uid===b.uid;$("#mixPreview").textContent=a.uid===b.uid?"서로 다른 용기를 선택하십시오.":"조제하기";paintAll()
+  $("#mixPreview").disabled=busy||a.uid===b.uid;$("#mixPreview").textContent=a.uid===b.uid?"서로 다른 용기를 선택하십시오.":"조제하기";paintAll()
  }
  $("#mixA").onchange=change;$("#mixB").onchange=change;$("#ratio").oninput=change;
- $("#mixPreview").onclick=()=>{
+ $("#mixPreview").onclick=async()=>{
  const [a,b]=get();if(busy||a.uid===b.uid)return;let ratio=+$("#ratio").value,r=ratio/100,dom=r>=.5?a:b,sub=r>=.5?b:a;const cat=id=>state.quotes.find(c=>c.id===id)?.name;const known=recipes[a.name+"|"+b.name]||recipes[b.name+"|"+a.name]||recipes[cat(a.category)+"|"+cat(b.category)]||recipes[cat(b.category)+"|"+cat(a.category)];let name,desc;if(a.name===b.name){name=a.name+"의 농축";desc="같은 이름의 감정을 두 번 모아 농축한 마음."}else if(r>=.7||r<=.3){name=sub.name+"이 살짝 스민 "+dom.name;desc=dom.name+"을 주로 느끼면서 다른 감정도 함께 발견하는 마음."}else if(known){[name,desc]=known}else{name=a.name+"과 "+b.name+" 사이의 마음";desc="서로 다른 두 감정이 같은 순간에 머무는 복합적인 마음."}name=name.slice(0,120);const e={id:"MIX",uid:uid(),name,en:"COMPOUND",shape:(a.shape+b.shape+1)%7,color:blend(a.color,b.color,r),desc,property:"혼합액",ml:Math.min(30,a.ml+b.ml)};mixDraft={a:a.uid,b:b.uid,e,ratio};
-  const draft=mixDraft;
-  modal(`${modalHead("조제 결과")}<div class="mix-result-art"><canvas id="mixBottle" role="img" aria-label="${esc(name)}의 조제 용기"></canvas></div><div class="mix-result-body"><h2>${esc(name)}</h2><p class="muted">${esc(desc)}</p><div class="mix-components"><span>${esc(a.name)} ${ratio}%</span><span>${esc(b.name)} ${100-ratio}%</span></div><div class="field"><label for="customName">감정명 수정 (선택)</label><input id="customName" maxlength="120" value="${esc(name)}"></div><p class="muted mix-confirm-note">보관을 확정하면 원료 두 병이 차감됩니다.</p><button class="primary wide" id="saveMix">등록 및 보관</button><button class="wide quiet" id="cancelMix">다시 섞기</button><p class="mix-error" id="mixError" role="alert" hidden></p></div>`);
-  $("#dialog").scrollTop=0;
-  const canvas=$("#mixBottle"),start=performance.now();
-  function frame(t){if(route!=="mix"||mixDraft!==draft||!canvas.isConnected||!$("#dialog").open)return;const p=reduceMotion?1:Math.min(1,Math.max(0,(t-start)/1500));renderCanvas(canvas,e,true,{fill:Math.min(1,.25+p*.75),blend:[a.color,b.color],ratio:r,mixProgress:p,time:t});if(p<1)requestAnimationFrame(frame)}
+  const draft=mixDraft,button=$("#mixPreview"),chosenName=$("#customName").value.trim()||name;
+  busy=true;button.disabled=true;
+  modal(`${modalHead("조제 중")}<div class="mix-result-art"><canvas id="mixBottle" role="img" aria-label="두 감정이 혼합되는 용기"></canvas></div><div class="mix-result-body" aria-live="polite"><h2>감정을 섞고 있습니다.</h2><div class="mix-components"><span>${esc(a.name)} ${ratio}%</span><span>${esc(b.name)} ${100-ratio}%</span></div><p class="muted">새 감정을 보관하는 중입니다.</p></div>`);
+  $("#dialog").scrollTop=0;$("#dialog .close").disabled=true;
+  const canvas=$("#mixBottle"),start=performance.now(),duration=reduceMotion?0:1250;
+  function frame(t){if(route!=="mix"||mixDraft!==draft||!canvas.isConnected||!$("#dialog").open)return;const p=duration?Math.min(1,Math.max(0,(t-start)/duration)):1;renderCanvas(canvas,e,true,{fill:Math.min(1,.25+p*.75),blend:[a.color,b.color],ratio:r,mixProgress:p,time:t});if(p<1)requestAnimationFrame(frame)}
   frame(start);
-  $("#cancelMix").onclick=()=>{mixDraft=null;closeDialog()};
-  $("#saveMix").onclick=async()=>{
-   if(busy||mixDraft!==draft)return;
-   const save=$("#saveMix"),cancel=$("#cancelMix"),error=$("#mixError"),close=$("#dialog .close"),chosenName=$("#customName").value.trim()||name;
-   busy=true;save.disabled=true;cancel.disabled=true;close.disabled=true;save.textContent="보관 중…";error.hidden=true;
-   try{
-    const result=await api("mix",{a:draft.a,b:draft.b,ratio:draft.ratio,name:chosenName});
-    // The mutation succeeded; never allow a second submission just because refresh fails.
-    mixDraft=null;
-    let saved;
-    try{await refresh();saved=state.inventory.find(x=>x.uid===result.id)}catch{}
-    if(!saved){saved=result.emotion;if(!saved){toast("조제 완료 · 보관함을 새로고침해 확인하십시오.");return}state.inventory=[saved,...state.inventory.filter(x=>x.uid!==draft.a&&x.uid!==draft.b&&x.uid!==result.id)];refreshHeader()}
-    if(route!=="mix"){toast("조제 완료 · 보관함에 등록되었습니다.");return}
-    invTab="owned";navigate("inventory");
-    modal(`${modalHead("조제 완료")}<div class="mix-result-art">${bottle(saved,true)}</div><div class="mix-result-body"><h2>${esc(saved.name)}</h2><p class="muted">${esc(saved.desc)}</p><p class="mix-confirm-note">복합 감정 한 병이 보관함에 등록되었습니다.</p><button class="primary wide" id="viewMix">내 감정 보기</button></div>`);
-    $("#dialog").scrollTop=0;$("#viewMix").onclick=closeDialog;
-   }catch(err){
-    if(mixDraft===draft&&save.isConnected){error.textContent=err.message;error.hidden=false;save.textContent="등록 및 보관";save.disabled=false;cancel.disabled=false;close.disabled=false}
-    else toast(err.message)
-   }finally{busy=false}
+  const animation=new Promise(resolve=>setTimeout(resolve,duration));
+  let saved;
+  try{
+   const result=await api("mix",{a:draft.a,b:draft.b,ratio:draft.ratio,name:chosenName});
+   // Do not repeat the mutation even if refreshing the inventory fails.
+   try{await refresh();saved=state.inventory.find(x=>x.uid===result.id)}catch{}
+   if(!saved){saved=result.emotion;if(saved){state.inventory=[saved,...state.inventory.filter(x=>x.uid!==draft.a&&x.uid!==draft.b&&x.uid!==result.id)];refreshHeader()}}
+   await animation;
+   mixDraft=null;
+   if(route!=="mix"){toast("조제 완료 · 보관함에 등록되었습니다.");return}
+   invTab="owned";navigate("inventory");
+   if(saved){
+    modal(`${modalHead("조제 결과")}<div class="mix-result-art">${bottle(saved,true)}</div><div class="mix-result-body"><h2>${esc(saved.name)}</h2><p class="muted">${esc(saved.desc)}</p><div class="mix-components"><span>${esc(a.name)} ${ratio}%</span><span>${esc(b.name)} ${100-ratio}%</span></div><p class="mix-confirm-note">원료 두 병이 사용되었으며 새 감정이 보관되었습니다.</p><button class="primary wide" id="viewMix">내 감정 보기</button></div>`);
+    $("#dialog").scrollTop=0;$("#viewMix").onclick=closeDialog
+   }else toast("조제 완료 · 보관함을 새로고침해 확인하십시오.")
+  }catch(err){
+   mixDraft=null;
+   if(route==="mix"){
+    modal(`${modalHead("조제 결과를 확인하지 못했습니다")}<div class="mix-result-body"><p class="mix-error" role="alert">${esc(err.message)}</p><p class="muted">보관함의 원료와 새 감정이 변경되었는지 확인하십시오.</p><button class="primary wide" id="checkMix">보관함 확인</button></div>`);
+    $("#dialog").scrollTop=0;$("#checkMix").onclick=async()=>{try{await refresh()}catch{}invTab="owned";navigate("inventory")}
+   }else toast(err.message)
+  }finally{
+   busy=false;if(button.isConnected){const [aa,bb]=get();button.disabled=aa.uid===bb.uid}
   }
  };change()
 }
