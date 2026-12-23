@@ -1,0 +1,83 @@
+import test from "node:test";import assert from "node:assert/strict";import {createHash} from "node:crypto";import {createDB} from "../scripts/d1-shim.mjs";import worker from "../dist/server/index.js";
+const AUTH_PEPPER="test-only-secret-abcdefghijklmnopqrstuvwxyz-0123456789";
+const ADMIN_CLAIM_CODE="test-only-admin-0123456789-abcdefghijklmnopqrstuvwxyz";
+function fixture(){
+ const DB=createDB(),env={DB,AUTH_PEPPER,ADMIN_CLAIM_CODE},users={},cookies={},recoveries={};
+ async function raw(path,body,cookie,extra={}){
+  const headers=new Headers(extra);if(cookie)headers.set("Cookie",cookie);if(body!==undefined)headers.set("Content-Type","application/json");
+  const r=await worker.fetch(new Request("https://exchange.test/api/"+path,{method:body===undefined?"GET":"POST",headers,body:body===undefined?undefined:JSON.stringify(body)}),env);
+  return {status:r.status,cookie:r.headers.get("Set-Cookie")?.split(";")[0],...await r.json()}
+ }
+ async function request(user,path,body){
+  if(user&&!cookies[user]){
+   const signup=await raw("auth/signup",{},null);assert.equal(signup.status,201);cookies[user]=signup.cookie;recoveries[user]=signup.recovery;
+   users[user]=DB.sqlite.prepare("SELECT id FROM identities ORDER BY rowid DESC LIMIT 1").get().id;
+   if(user==="owner")assert.equal((await raw("auth/claim",{code:ADMIN_CLAIM_CODE},cookies[user])).status,200);
+  }
+  return raw(path,body,cookies[user])
+ }
+ return {DB,request,raw,users,cookies,recoveries,env}
+}
+const submission={name:"오후의 가벼운 발걸음",story:"퇴근길에 작은 화분을 보고 오래 걸었던 골목의 잔잔한 기억이 떠오른 이야기입니다.",category:"calm",color:"#88BB99",shape:1,consent:true};
+test("shared market, moderator gating, account funds, sealed story, one-copy checkout, reporting",async()=>{const {request,DB}=fixture();
+ assert.equal((await request(null,"state")).signedIn,false);assert.equal((await request(null,"submit",submission)).status,401);
+ assert.equal((await request("seller","submit",{...submission,story:"씨발 ".repeat(15)})).status,400);
+ assert.equal((await request("seller","submit",submission)).status,200);
+ const before=await request("buyer","state");assert(!before.catalog.some(x=>x.name===submission.name));assert.equal((await request("seller","state")).balance,1000);
+ assert.equal((await request("buyer","admin")).status,403);
+ assert.equal((await request("buyer","moderate",{id:"bogus",decision:"approve"})).status,403);
+ const admin=await request("owner","admin");assert.equal(admin.pending.length,1);
+ const id=admin.pending[0].id;assert.equal((await request("owner","moderate",{id,decision:"approve"})).status,200);
+ assert.equal((await request("seller","state")).balance,1030);
+ await request("owner","moderate",{id,decision:"approve"});assert.equal((await request("seller","state")).balance,1030);
+ const listing=(await request("buyer","state")).catalog.find(x=>x.name===submission.name);assert(listing);assert(!("story" in listing));assert(!("creator" in listing));
+ assert.equal((await request("seller","checkout",{orderId:"self",items:[{id:listing.id,price:listing.price}]})).status,409);
+ const purchase=await request("buyer","checkout",{orderId:"buy1",items:[{id:listing.id,price:listing.price}]});assert.equal(purchase.status,200);assert.equal(purchase.receipt.total,listing.price);assert(!JSON.stringify(purchase).includes(submission.story));
+ assert.equal((await request("seller","state")).balance,1030+Math.floor(listing.price*.7));
+ assert.equal((await request("buyer","state")).balance,1000-listing.price);
+ assert.equal((await request("buyer","checkout",{orderId:"buy1",items:[{id:listing.id,price:listing.price}]})).status,200);
+ assert.equal((await request("buyer2","checkout",{orderId:"buy2",items:[{id:listing.id,price:listing.price}]})).status,409);
+ assert(!((await request("buyer2","state")).catalog.some(x=>x.id===listing.id)));
+ const h=(await request("buyer","state")).inventory[0];assert.equal(h.color,submission.color.toUpperCase());assert(!JSON.stringify(h).includes(submission.story));
+ assert.equal((await request("buyer","story?id="+h.uid)).status,404);
+ assert.equal((await request("buyer2","use",{id:h.uid})).status,409);
+ const used=await request("buyer","use",{id:h.uid});assert.equal(used.story,submission.story);
+ assert.equal((await request("buyer","story?id="+h.uid)).story,submission.story);
+ assert.equal((await request("buyer","report",{holdingId:h.uid,reason:"개인정보"})).status,200);
+ assert.equal((await request("owner","admin")).reports.length,1);
+ await request("owner","moderate",{id,decision:"remove"});assert.equal((await request("buyer","story?id="+h.uid)).available,false);
+ DB.sqlite.close()});
+test("72h system acquisition, registration limit, no duplicate rewards, price changes, mix, sell, palette",async()=>{const {request,DB}=fixture();
+ await request("seller","submit",submission);const [{id}]=(await request("owner","admin")).pending;await request("owner","moderate",{id,decision:"approve"});DB.sqlite.prepare("UPDATE listings SET approved_at=? WHERE id=?").run(Date.now()-4*86400000,id);
+ let s=await request("seller","state");assert.equal(s.balance,1060);assert.equal(s.ownListings[0].auto_acquired,1);assert.equal((await request("seller","state")).balance,1060);
+ const st=await request("buyer","state");const listing=st.catalog.find(x=>x.name===submission.name);
+ await request("buyer","checkout",{orderId:"autoBuy",items:[{id:listing.id,price:listing.price}]});assert.equal((await request("seller","state")).balance,1060);
+ for(let i=0;i<2;i++)assert.equal((await request("seller","submit",{...submission,name:"등록 감정 "+i})).status,200);
+ assert.equal((await request("seller","submit",{...submission,name:"네번째 감정"})).status,429);
+ const q=await request("buyer","state");let joy=q.catalog.find(e=>e.name==="기쁨"),sad=q.catalog.find(e=>e.name==="슬픔");
+ const paid=await request("buyer","checkout",{orderId:"mixBuy",items:[{id:joy.id,price:joy.price},{id:sad.id,price:sad.price}]});assert.equal(paid.status,200);
+ const owns=(await request("buyer","state")).inventory;const a=owns.find(e=>e.name==="기쁨"),b=owns.find(e=>e.name==="슬픔");
+ assert.equal((await request("buyer","mix",{a:a.uid,b:a.uid,ratio:50})).status,400);
+ assert.equal((await request("buyer","mix",{a:a.uid,b:b.uid,ratio:50})).status,200);
+ let result=(await request("buyer","state"));let mixed=result.inventory.find(x=>x.name==="애틋함");assert(mixed);assert(!result.inventory.some(e=>e.uid===a.uid));assert.equal((await request("buyer","resell",{id:mixed.uid})).status,200);result=await request("buyer","state");assert(!result.inventory.some(e=>e.uid===mixed.uid));assert.equal(result.palette.find(e=>e.color===mixed.color).active,false);
+ DB.sqlite.close()});
+test("insufficient balance atomic and stale quote rejected",async()=>{const {request,DB,users}=fixture();let s=await request("buyer","state"),e=s.catalog.find(x=>x.name==="기쁨");DB.sqlite.prepare("UPDATE accounts SET balance=0 WHERE id=?").run(users.buyer);assert.equal((await request("buyer","checkout",{orderId:"poor",items:[{id:e.id,price:e.price}]})).status,409);assert.equal((await request("buyer","state")).inventory.length,0);assert.equal(DB.sqlite.prepare("SELECT count(*) n FROM actions").get().n,0);assert.equal((await request("buyer","checkout",{orderId:"badprice",items:[{id:e.id,price:e.price-1}]})).status,409);DB.sqlite.close()});
+test("public browsing, secret-code accounts, cross-device sync, forged identity denied, session rotation and CSRF",async()=>{
+ const {DB,request,raw,users,cookies,recoveries}=fixture();
+ const anonymous=await raw("state",undefined,null,{"oai-authenticated-user-id":"forged","oai-authenticated-user-email":"owner@example.test"});
+ assert.equal(anonymous.signedIn,false);
+ assert.equal((await raw("submit",submission,null,{"oai-authenticated-user-id":"forged"})).status,401);
+ const signed=await request("buyer","state");assert.equal(signed.signedIn,true);
+ assert(recoveries.buyer.startsWith("EEO-"));assert(!DB.sqlite.prepare("SELECT recovery_hash FROM identities WHERE id=?").get(users.buyer).recovery_hash.includes(recoveries.buyer));
+ const second=await raw("auth/login",{code:recoveries.buyer});assert.equal(second.status,200);assert.notEqual(second.cookie,cookies.buyer);
+ const e=signed.catalog.find(e=>e.name==="기쁨");await request("buyer","checkout",{orderId:"device1",items:[{id:e.id,price:e.price}]});
+ const device2=await raw("state",undefined,second.cookie);assert.equal(device2.inventory.length,1);assert.equal(device2.balance,1000-e.price);
+ assert.equal((await raw("submit",submission,cookies.buyer,{"Origin":"https://malicious.test","Sec-Fetch-Site":"cross-site"})).status,403);
+ assert.equal((await raw("auth/claim",{code:"incorrect"},cookies.buyer)).status,403);
+ await request("owner","state");assert.equal((await raw("auth/claim",{code:ADMIN_CLAIM_CODE},cookies.buyer)).status,409);
+ const rotate=await raw("auth/rotate",{},cookies.buyer);assert.equal(rotate.status,200);assert.notEqual(rotate.recovery,recoveries.buyer);
+ assert.equal((await raw("state",undefined,second.cookie)).signedIn,false);
+ assert.equal((await raw("auth/login",{code:recoveries.buyer})).status,401);
+ assert.equal((await raw("auth/login",{code:rotate.recovery})).status,200);
+ await raw("auth/logout",{},cookies.buyer);assert.equal((await raw("state",undefined,cookies.buyer)).signedIn,false);DB.sqlite.close()
+});

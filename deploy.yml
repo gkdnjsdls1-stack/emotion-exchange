@@ -1,0 +1,28 @@
+name: Deploy emotion exchange
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: emotion-exchange-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate config and credentials
+        run: |
+          test -n "$CLOUDFLARE_ACCOUNT_ID" && test -n "$CLOUDFLARE_API_TOKEN" || { echo 'Cloudflare repository secrets are missing'; exit 1; }
+          ! grep -q REPLACE_WITH_D1_DATABASE_ID wrangler.toml || { echo 'Set your own D1 database UUID in wrangler.toml'; exit 1; }
+      - run: npm test
+      - run: npm run migrate:remote
+      - run: npx --yes wrangler@4 deploy

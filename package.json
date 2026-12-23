@@ -1,0 +1,19 @@
+{
+  "name": "emotion-exchange-office",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "dev": "npm run build && npx --yes wrangler@4 dev",
+    "migrate:local": "npx --yes wrangler@4 d1 migrations apply DB --local",
+    "migrate:remote": "npx --yes wrangler@4 d1 migrations apply DB --remote",
+    "deploy": "npm run build && npm run migrate:remote && npx --yes wrangler@4 deploy",
+    "preview": "node scripts/preview.mjs",
+    "icons": "node scripts/icons.mjs"
+  }
+}

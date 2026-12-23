@@ -1,0 +1,16 @@
+name = "emotion-exchange-office"
+main = "dist/server/index.js"
+compatibility_date = "2026-05-15"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "emotion-exchange-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["*/10 * * * *"]
+
+[observability]
+enabled = true

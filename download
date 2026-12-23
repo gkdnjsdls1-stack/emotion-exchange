@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.wrangler/
+.preview-data/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+!.dev.vars.example
+*.sqlite*
+*.log

@@ -1,0 +1,3 @@
+# Copy to .dev.vars ONLY for local development. Generate unique random secrets.
+AUTH_PEPPER="REPLACE_WITH_A_RANDOM_64_CHARACTER_VALUE"
+ADMIN_CLAIM_CODE="REPLACE_WITH_A_DIFFERENT_RANDOM_64_CHARACTER_VALUE"
