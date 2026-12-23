@@ -189,3 +189,37 @@ dialog #toast:not(.show){display:none}dialog #toast.show{transform:translateY(0)
 .mix-name-option summary{cursor:pointer;padding:6px 0}
 .mix-name-option .field{margin:7px 0 0}
 .mix-name-option .field label{font-size:12px}
+
+/* Public index: discovered specimens, not a taxonomy. */
+.nav-inner{grid-template-columns:repeat(4,minmax(0,1fr))}
+.codex-symbol:before{content:"";position:absolute;inset:3px 2px 2px;border:1.5px solid currentColor;border-radius:2px}
+.codex-symbol:after{content:"";position:absolute;top:3px;bottom:2px;left:10px;border-left:1.5px solid currentColor}
+.codex-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 16px;padding:15px;border:1px solid #dededb;border-radius:8px;background:white}
+.codex-summary>div{display:grid;gap:8px}.codex-summary small{font-size:11px;color:#747474}.codex-summary strong{font-size:25px;font-variant-numeric:tabular-nums}.codex-summary strong span{font-size:12px;font-weight:400}
+.codex-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin-bottom:13px}
+.codex-tabs button{padding:9px 5px;font-size:12px;border:1px solid #dededb;border-radius:5px;background:white;white-space:normal}
+.codex-tabs button.active{color:white;background:#262626;border-color:#262626}
+.codex-list{display:grid;gap:8px}.codex-entry{display:grid;grid-template-columns:85px minmax(0,1fr) 16px;align-items:center;gap:11px;text-align:left;min-width:0;padding:11px;background:white;border:1px solid #dededb;border-radius:8px}
+.codex-vessel{height:112px;width:85px;position:relative;background:#f1f1ef;border-radius:5px;overflow:hidden}
+.codex-vessel canvas{position:absolute;inset:0;width:100%;height:100%;min-width:0;min-height:0}
+.codex-record{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}.codex-record strong{font-size:15px;line-height:1.45;word-break:keep-all}.codex-record p{font-size:12px;line-height:1.5;color:#666;margin:0}.codex-record small{font-size:10px;font-weight:400;color:#777}
+.discovery-announcement{padding:14px;background:#f4f4f2;border:1px solid #c7c7c3;border-radius:7px;margin:0 0 12px}.discovery-announcement p{font-size:13px;line-height:1.6;margin:5px 0 10px;color:#626262}
+.experience h2,.experience p{overflow-wrap:anywhere;word-break:keep-all}
+
+/* A dry, official document with the purchased vessels as the sole bold color. */
+.designed-receipt{padding:19px 17px 14px;margin:0 auto;max-width:420px;border:1px solid #c9c9c5;box-shadow:0 6px 20px #0000000a}
+.receipt-brand{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10px;letter-spacing:.05em;color:#70706d;margin-bottom:20px;font-weight:600}
+.designed-receipt h2{font-size:28px;letter-spacing:-.05em;margin:0}
+.designed-receipt .receipt-meta{font-size:11px;line-height:1.75;margin:9px 0 17px}
+.receipt-rule{border-top:1px solid #999;margin-bottom:12px}
+.receipt-section-label{display:flex;justify-content:space-between;gap:6px;font-size:12px;font-weight:700;color:#333;margin-bottom:6px}
+.receipt-section-label span{font-weight:400;color:#777}
+.receipt-item{display:grid;grid-template-columns:75px minmax(0,1fr);align-items:center;gap:8px;min-height:99px;padding:11px 0;border-bottom:1px dashed #c7c7c4}
+.receipt-vessel{width:75px;height:90px;position:relative;overflow:hidden;background:#f5f5f3;border-radius:4px}
+.receipt-vessel canvas{display:block;position:absolute;inset:0;width:100%;height:100%;min-width:0;min-height:0}
+.receipt-item-copy{min-width:0;display:grid;gap:6px;overflow-wrap:anywhere}.receipt-item-copy strong{font-size:15px;line-height:1.45;word-break:keep-all}.receipt-item-copy p{font-size:11px;line-height:1.5;color:#777;margin:0}
+.receipt-item-meta{display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:11px;color:#777}.receipt-item-meta b{font-size:14px;color:#242424}
+.receipt-total{display:flex;align-items:baseline;justify-content:space-between;margin:16px 0 10px;font-size:13px;font-weight:600}.receipt-total strong{font-size:23px;font-variant-numeric:tabular-nums}
+.designed-receipt .receipt-colors{height:29px;margin:12px 0 17px;border-radius:3px}
+.receipt-combo{background:#f3f3f1;padding:11px;border-radius:4px;margin-bottom:15px}.receipt-combo small{font-size:10px;color:#666;font-weight:700}.receipt-combo p{font-size:12px;margin:5px 0 0;line-height:1.65}
+.receipt-foot{border-top:1px solid #bdbdb9;padding-top:11px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px;color:#777;font-size:9px}

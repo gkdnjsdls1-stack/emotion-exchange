@@ -23,6 +23,26 @@ for(const e of BASE_EMOTIONS)standardQuotes.set(nameToken(e.name),{id:e.category
 for(const e of SPECIALS)standardQuotes.set(nameToken(e.name),{id:"special:"+e.id,name:e.name,seasonalKey:e.category});
 function emotionKey(name){const token=nameToken(name);return standardQuotes.get(token)?.id||"name:"+token}
 function quoteDef(name){return standardQuotes.get(nameToken(name))||{id:emotionKey(name),name,seasonalKey:null}}
+// Only authored recipes whose canonical ingredients are public can enter the shared shop.
+const DISCOVERY_PRODUCTS=new Map(),DISCOVERY_PAIRS=new Map();
+for(const [key,[name,desc]] of Object.entries(RECIPES)){
+ const components=key.split("|"),sources=components.map(n=>BASE_EMOTIONS.find(e=>e.name===n)||DISCOVERY_PRODUCTS.get(n));
+ if(sources.some(e=>!e)||standardQuotes.has(nameToken(name)))continue;
+ const id="D"+String(DISCOVERY_PRODUCTS.size+1).padStart(4,"0"),[a,b]=sources;
+ const def={id,kind:"discovered",name,en:"DISCOVERY",type:"발견 감정",category:emotionKey(name),color:blend(a.color,b.color,.5),shape:(a.shape+b.shape+1)%7,desc,property:"표준 조제액 · 50:50",method:"개봉형",experience:"compound",scene:sceneFor(name,components),ml:Math.min(30,a.ml+b.ml),basePrice:100,stock:null,components,sourceIds:sources.map(e=>e.id)};
+ DISCOVERY_PRODUCTS.set(name,def);DISCOVERY_PAIRS.set(def.sourceIds.slice().sort().join("|"),def)
+}
+function sceneFor(name,components=[],ratio){
+ const found=COMPOUND_SCENES[name];if(found)return {heading:found[0],text:found[1],caption:found[2]};
+ const [a="한 감정",b="다른 감정"]=components;
+ if(a===b)return {heading:name,text:`${a}이 한 번 더 찾아온다. 같은 마음도 서로 다른 순간의 기억을 품을 수 있다. 두 순간을 천천히 떠올려 본다.`,caption:"같은 이름 아래 서로 다른 기억이 남을 수 있다."};
+ const dominant=Number.isFinite(ratio)&&(ratio>=70||ratio<=30),main=ratio>=50?a:b,sub=ratio>=50?b:a;
+ return {heading:name,text:dominant?`${main}의 마음이 더 크게 느껴지는 하루. 그 사이에 ${sub}의 순간이 아주 작게 섞여 있다. 어느 한쪽이 꼭 사라져야 하는 것은 아니다.`:`${a}이 찾아온 순간을 떠올려 본다. 그리고 ${b}도 마음 한편에 함께 있다고 상상해 본다. 서로 다른 마음이 하나의 순간 안에 공존할 수 있다.`,caption:`지금 당신에게 ${a}과 ${b}은 어떤 의미인가요?`};
+}
+function qualifyingDiscovery(a,b,ratio,name){
+ const def=DISCOVERY_PAIRS.get([a.id,b.id].sort().join("|"));
+ return def&&ratio>=35&&ratio<=65&&def.name===name?def:null
+}
 function localKST(ts){const d=new Date(ts+9*3600000);return {weekday:d.getUTCDay(),hour:d.getUTCHours(),month:d.getUTCMonth()+1}}
 const KST_OFFSET=9*3600000,WEEK=7*DAY,EDITION_ANCHOR=Date.UTC(2026,11,21)-KST_OFFSET;
 const CALENDAR_EDITION_IDS=new Set(["S0002","S0003","S0005","S0006","S0007"]);
@@ -48,7 +68,8 @@ async function marketData(db,ts){
  // Only names that actually went on display can enter public quotes. Pending,
  // rejected and withdrawn stories never introduce a new public name.
  const listed=await all(db,"SELECT name, sum(CASE WHEN status='listed' THEN 1 ELSE 0 END) AS count FROM listings WHERE status='listed' OR (status='sold' AND sold_at>=?) GROUP BY name",ts-7*DAY);
- const activeSpecials=specials(ts),defs=new Map([...BASE_EMOTIONS,...activeSpecials].map(e=>{const d=quoteDef(e.name);return [d.id,d]})),supplyByKey=new Map(),statsByKey=new Map();
+ const discoveredRows=await all(db,"SELECT name,discovered_at FROM discoveries ORDER BY discovered_at DESC"),discovered=discoveredRows.flatMap(row=>{const d=DISCOVERY_PRODUCTS.get(row.name);if(!d)return [];const {sourceIds,...e}=d;return [{...e,discoveredAt:row.discovered_at,tag:"공동 발견 · 상시 공급"}]});
+ const activeSpecials=specials(ts),defs=new Map([...BASE_EMOTIONS,...activeSpecials,...discovered].map(e=>{const d=quoteDef(e.name);return [d.id,d]})),supplyByKey=new Map(),statsByKey=new Map();
  for(const l of listed){const d=quoteDef(l.name);if(!defs.has(d.id))defs.set(d.id,d);supplyByKey.set(d.id,(supplyByKey.get(d.id)||0)+Number(l.count||0))}
  for(const e of events){let stats=statsByKey.get(e.category);if(!stats){stats={buy:0,list:0,sell:0};statsByKey.set(e.category,stats)}stats[e.kind]=Number(e.count)}
  const quotes=[...defs.values()].map(c=>{const stats=statsByKey.get(c.id)||{buy:0,list:0,sell:0};const supply=supplyByKey.get(c.id)||0;const seasonalBonus=c.seasonalKey?seasonal(c.seasonalKey,ts):0;const adj=Math.max(.55,Math.min(1.9,1+seasonalBonus+.10*Math.log2(1+stats.buy)-.11*Math.log2(1+stats.list+stats.sell+supply)));return {id:c.id,name:c.name,buy:stats.buy,list:stats.list,sell:stats.sell,supply,seasonal:Math.round(seasonalBonus*100),index:Math.round(adj*100),change:Math.round((adj-1)*100),multiplier:adj}});
@@ -56,14 +77,18 @@ async function marketData(db,ts){
  const priced=e=>{const marketKey=emotionKey(e.name);return {...e,marketKey,price:Math.max(20,Math.round(e.basePrice*(rates.get(marketKey)||1)))}};
  const publicRows=await all(db,"SELECT id,creator,name,category,color,shape,approved_at,auto_acquired FROM listings WHERE status='listed' ORDER BY approved_at DESC LIMIT 250");
  const community=publicRows.map(l=>priced({id:"U"+l.id,kind:"community",name:l.name,en:"PRIVATE STORY",type:"사용자 등록",category:emotionKey(l.name),color:l.color,shape:l.shape,desc:"개봉 후 등록자의 실제 이야기를 열람할 수 있습니다.",tag:l.auto_acquired?"거래소 매입 · 재고 1병":"익명 기탁 · 재고 1병",property:"개인 기록 · 밀봉",method:"개봉형",experience:"story",ml:30,basePrice:100,stock:1,creator:l.creator,sourceListing:l.id}));
- return {catalog:[...BASE_EMOTIONS.map(priced),...activeSpecials.map(priced),...community],quotes}
+ return {catalog:[...BASE_EMOTIONS.map(priced),...activeSpecials.map(priced),...discovered.map(priced),...community],quotes,discoveryTotal:DISCOVERY_PRODUCTS.size}
 }
 function publicCatalog(data,user,unlocked=new Set()){return data.catalog.map(({creator,sourceListing,...e})=>{const revealed=!!user&&unlocked.has(e.id);return {...e,color:revealed?e.color:"#A0A0A0",revealed,mine:!!user&&creator===user}})}
-function heldDto(row){const e=JSON.parse(row.emotion_json);return {...e,uid:row.id,price:row.paid,acquiredAt:row.acquired_at,sourceListing:row.listing_id||null,purchaseId:row.purchase_id||null,status:row.status}}
+function heldDto(row){const e=JSON.parse(row.emotion_json);if(e.kind==="mixed"){
+ const ratio=Number(String(e.property||"").match(/(\d+):(\d+)/)?.[1]),def=DISCOVERY_PRODUCTS.get(e.name);
+ if(!e.discoveryId&&def&&ratio>=35&&ratio<=65&&Array.isArray(e.components)&&e.components.slice().sort().join("|")===def.components.slice().sort().join("|")){e.id=def.id;e.discoveryId=def.id}
+ if(!e.scene)e.scene=sceneFor(e.name,e.components,ratio)
+ }return {...e,uid:row.id,price:row.paid,acquiredAt:row.acquired_at,sourceListing:row.listing_id||null,purchaseId:row.purchase_id||null,status:row.status}}
 async function stateData(db,user,admin,ts,market){
  market=market||await marketData(db,ts);
- if(!user)return {signedIn:false,admin:false,balance:null,catalog:publicCatalog(market,null),quotes:market.quotes,inventory:[],ownListings:[],history:[],archive:[],receipts:[]};
- const [acc,holds,own,history,archive,receipts,paletteRows,unlockedRows]=await Promise.all([
+ if(!user)return {signedIn:false,admin:false,balance:null,catalog:publicCatalog(market,null),quotes:market.quotes,discoveryTotal:market.discoveryTotal,inventory:[],ownListings:[],history:[],archive:[],receipts:[]};
+ const [acc,holds,own,history,archive,receipts,paletteRows,unlockedRows,legacyDiscoveries]=await Promise.all([
  first(db,"SELECT balance FROM accounts WHERE id=?",user),
  all(db,"SELECT * FROM holdings WHERE user_id=? AND status='active' ORDER BY acquired_at DESC LIMIT 250",user),
  all(db,"SELECT id,name,category,color,shape,status,submitted_at,approved_at,auto_acquired FROM listings WHERE creator=? ORDER BY submitted_at DESC LIMIT 100",user),
@@ -71,14 +96,15 @@ async function stateData(db,user,admin,ts,market){
  all(db,"SELECT h.id,h.name,h.color,h.status,h.listing_id,l.status AS listing_status FROM holdings h JOIN listings l ON l.id=h.listing_id WHERE h.user_id=? AND h.status IN ('used','mixed') ORDER BY h.acquired_at DESC LIMIT 100",user),
  all(db,"SELECT id,receipt FROM actions WHERE user_id=? AND kind='buy' ORDER BY created_at DESC LIMIT 50",user),
  all(db,"SELECT name,color,status,acquired_at,purchase_id FROM holdings WHERE user_id=? ORDER BY acquired_at DESC LIMIT 20",user),
- all(db,"SELECT DISTINCT json_extract(emotion_json,'$.id') AS emotion_id FROM holdings WHERE user_id=? AND purchase_id IS NOT NULL AND status IN ('active','used','mixed')",user)
+ all(db,"SELECT DISTINCT json_extract(emotion_json,'$.id') AS emotion_id FROM holdings WHERE user_id=? AND (purchase_id IS NOT NULL OR json_extract(emotion_json,'$.discoveryId') IS NOT NULL) AND status IN ('active','used','mixed')",user),
+ all(db,"SELECT d.name FROM discoveries d JOIN holdings h ON h.id=d.first_holding_id WHERE h.user_id=? AND h.status IN ('active','used','mixed')",user)
  ]);
  const paletteRaw=[...paletteRows.map(x=>({name:x.name,color:x.color,active:x.status==="active"||(!!x.purchase_id&&["used","mixed"].includes(x.status)),time:x.acquired_at})),...own.map(x=>({name:x.name,color:x.color,active:["pending","listed"].includes(x.status)&&!x.auto_acquired,time:x.submitted_at}))].sort((a,b)=>b.time-a.time);const palette=[];for(const x of paletteRaw){const old=palette.find(q=>q.color===x.color);if(old){old.active=old.active||x.active;continue}palette.push(x)} 
  const pending=admin?Number((await first(db,"SELECT count(*) AS n FROM listings WHERE status='pending'")).n):0;
- return {signedIn:true,admin,adminPending:pending,palette:palette.slice(0,12),balance:acc.balance,catalog:publicCatalog(market,user,new Set(unlockedRows.map(r=>r.emotion_id))),quotes:market.quotes,inventory:holds.map(heldDto),ownListings:own,history,archive:archive.map(a=>({id:a.id,name:a.name,color:a.color,available:a.listing_status!=="removed"})),receipts:receipts.map(r=>JSON.parse(r.receipt))};
+ return {signedIn:true,admin,adminPending:pending,palette:palette.slice(0,12),balance:acc.balance,catalog:publicCatalog(market,user,new Set([...unlockedRows.map(r=>r.emotion_id),...legacyDiscoveries.map(r=>DISCOVERY_PRODUCTS.get(r.name)?.id).filter(Boolean),...holds.map(heldDto).map(e=>e.discoveryId).filter(Boolean)])),quotes:market.quotes,discoveryTotal:market.discoveryTotal,inventory:holds.map(heldDto),ownListings:own,history,archive:archive.map(a=>({id:a.id,name:a.name,color:a.color,available:a.listing_status!=="removed"})),receipts:receipts.map(r=>JSON.parse(r.receipt))};
 }
 async function owned(db,user,id){const r=await first(db,"SELECT * FROM holdings WHERE id=? AND user_id=? AND status='active'",id,user);if(!r)fail("보유 중인 감정이 아니거나 이미 처리되었습니다.",409);return r}
-function recipe(a,b,r){const dom=r>=.5?a:b,sub=r>=.5?b:a;let name,desc;const known=RECIPES[a.name+"|"+b.name]||RECIPES[b.name+"|"+a.name]||RECIPES[catById(a.category)?.name+"|"+catById(b.category)?.name]||RECIPES[catById(b.category)?.name+"|"+catById(a.category)?.name];if(a.name===b.name){name=a.name+"의 농축";desc="같은 이름의 감정을 두 번 모아 농축한 마음."}else if(r>=.7||r<=.3){name=sub.name+"이 살짝 스민 "+dom.name;desc=dom.name+"을 주로 느끼면서 다른 감정도 함께 발견하는 마음."}else if(known){[name,desc]=known}else{name=a.name+"과 "+b.name+" 사이의 마음";desc="서로 다른 두 감정이 같은 순간에 머무는 복합적인 마음."}return {name:name.slice(0,120),desc}}
+function recipe(a,b,r){const dom=r>=.5?a:b,sub=r>=.5?b:a;let name,desc;const known=RECIPES[a.name+"|"+b.name]||RECIPES[b.name+"|"+a.name]||RECIPES[catById(a.category)?.name+"|"+catById(b.category)?.name]||RECIPES[catById(b.category)?.name+"|"+catById(a.category)?.name];if(a.name===b.name){name=a.name+"의 농축";desc=a.name+"을 두 번 모아 그 감각이 짙어진 상태."}else if(r>=.7||r<=.3){name=sub.name+"이 살짝 스민 "+dom.name;desc=dom.name+"이 주된 마음이지만 그 안에 "+sub.name+"도 조금 남아 있는 상태."}else if(known){[name,desc]=known}else{name=a.name+"과 "+b.name+" 사이의 마음";desc=a.name+"과 "+b.name+"이 같은 순간에 공존하는 복합적인 마음."}return {name:name.slice(0,120),desc}}
 function blend(a,b,r){const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));return "#"+rgb(a).map((x,i)=>Math.round(x*r+rgb(b)[i]*(1-r)).toString(16).padStart(2,"0")).join("")}
 function cartAdvice(items){const set=new Set(items.map(e=>e.category));return CART_RULES.filter(([a,b])=>set.has(a)&&set.has(b)).map(x=>x[2])}
 function toHolding(e){const {creator,sourceListing,mine,stock,basePrice,...out}=e;return out}
@@ -110,7 +136,7 @@ async function api(request,env,identity){
    const market=await marketData(db,ts),items=body.items.map(x=>{const e=market.catalog.find(e=>e.id===x.id);if(!e||e.creator===user)fail("이미 판매되었거나 매수할 수 없는 감정이 있습니다.",409);if(e.price!==x.price)fail("시세가 변경되었습니다. 장바구니의 가격을 확인해 주십시오.",409);return e});
    if(new Set(items.filter(x=>x.kind==="community").map(x=>x.id)).size!==items.filter(x=>x.kind==="community").length)fail("사용자 감정은 한 병만 매수할 수 있습니다.");
    const total=items.reduce((a,b)=>a+b.price,0);
-   const receipt={id:orderId,time:ts,total,items:items.map(e=>({name:e.name,color:e.color,price:e.price,ml:e.ml})),advice:cartAdvice(items)};
+   const receipt={id:orderId,time:ts,total,items:items.map(e=>({name:e.name,color:e.color,price:e.price,ml:e.ml,shape:e.shape,desc:e.desc,kind:e.kind})),advice:cartAdvice(items)};
    const stmts=[dbp(db,"INSERT INTO actions(id,kind,user_id,total,created_at,receipt) VALUES(?,'buy',?,?,?,?)",orderId,user,total,ts,JSON.stringify(receipt))];
    for(const e of items){const h=toHolding(e);stmts.push(dbp(db,"INSERT INTO holdings(id,user_id,listing_id,emotion_json,category,name,color,paid,acquired_at,purchase_id) VALUES(?,?,?,?,?,?,?,?,?,?)",uid(),user,e.sourceListing||null,JSON.stringify(h),e.marketKey,e.name,e.color,e.price,ts,orderId),dbp(db,"INSERT INTO ledger(user_id,kind,name,amount,created_at) VALUES(?,'매수',?,?,?)",user,e.name,-e.price,ts),dbp(db,"INSERT INTO events(category,kind,created_at) VALUES(?,'buy',?)",e.marketKey,ts))}
    await db.batch(stmts);return asJson({receipt})
@@ -127,8 +153,14 @@ async function api(request,env,identity){
   if(path==="/api/mix"){
    const a=clean(body.a,80),b=clean(body.b,80),ratio=Number(body.ratio);if(a===b||!Number.isFinite(ratio)||ratio<5||ratio>95||ratio%5!==0)fail("서로 다른 원료와 유효한 혼합 비율을 선택하십시오.");
    const [ha,hb]=await Promise.all([owned(db,user,a),owned(db,user,b)]),ea=heldDto(ha),eb=heldDto(hb),r=ratio/100,rec=recipe(ea,eb,r);const name=clean(body.name||rec.name,120);validateText(name);
-   const e={id:"M"+uid().slice(0,8),kind:"mixed",category:emotionKey(name),marketKey:emotionKey(name),name,en:"COMPOUND",type:"조제 감정",shape:(ea.shape+eb.shape+1)%7,color:blend(ea.color,eb.color,r),desc:rec.desc,property:"혼합액 · "+ratio+":"+(100-ratio),method:"개봉형",experience:"compound",ml:Math.min(30,ea.ml+eb.ml),price:Math.round((ha.paid+hb.paid)/2),components:[ea.name,eb.name]};
-   const id=uid();await db.batch([dbp(db,"INSERT INTO consumption(holding_id,user_id,kind,created_at) VALUES(?,?,'mixed',?)",a,user,ts),dbp(db,"INSERT INTO consumption(holding_id,user_id,kind,created_at) VALUES(?,?,'mixed',?)",b,user,ts),dbp(db,"INSERT INTO holdings(id,user_id,emotion_json,category,name,color,paid,acquired_at) VALUES(?,?,?,?,?,?,?,?)",id,user,JSON.stringify(e),e.category,e.name,e.color,e.price,ts),dbp(db,"INSERT INTO ledger(user_id,kind,name,amount,created_at) VALUES(?,'조제',?,0,?)",user,name,ts)]);return asJson({message:"조제 완료",id,emotion:{...e,uid:id,acquiredAt:ts,sourceListing:null,purchaseId:null,status:"active"}})
+   const def=qualifyingDiscovery(ea,eb,ratio,name),components=[ea.name,eb.name];
+   const scene=sceneFor(rec.name,components,ratio);if(name!==rec.name)scene.heading=name;
+   const e={id:def?.id||"M"+uid().slice(0,8),kind:"mixed",category:emotionKey(name),marketKey:emotionKey(name),name,en:"COMPOUND",type:"조제 감정",shape:(ea.shape+eb.shape+1)%7,color:blend(ea.color,eb.color,r),desc:rec.desc,property:"혼합액 · "+ratio+":"+(100-ratio),method:"개봉형",experience:"compound",scene,ml:Math.min(30,ea.ml+eb.ml),price:Math.round((ha.paid+hb.paid)/2),components,...(def?{discoveryId:def.id}:{})};
+   const id=uid(),stmts=[dbp(db,"INSERT INTO consumption(holding_id,user_id,kind,created_at) VALUES(?,?,'mixed',?)",a,user,ts),dbp(db,"INSERT INTO consumption(holding_id,user_id,kind,created_at) VALUES(?,?,'mixed',?)",b,user,ts),dbp(db,"INSERT INTO holdings(id,user_id,emotion_json,category,name,color,paid,acquired_at) VALUES(?,?,?,?,?,?,?,?)",id,user,JSON.stringify(e),e.category,e.name,e.color,e.price,ts),dbp(db,"INSERT INTO ledger(user_id,kind,name,amount,created_at) VALUES(?,'조제',?,0,?)",user,name,ts)];
+   if(def)stmts.push(dbp(db,"INSERT OR IGNORE INTO discoveries(name,discoverer,first_holding_id,discovered_at) VALUES(?,?,?,?)",name,user,id,ts));
+   await db.batch(stmts);
+   const discovered=def?await first(db,"SELECT first_holding_id FROM discoveries WHERE name=?",name):null,firstDiscovery=discovered?.first_holding_id===id;
+   return asJson({message:"조제 완료",id,emotion:{...e,uid:id,acquiredAt:ts,sourceListing:null,purchaseId:null,status:"active"},discovery:def?{id:def.id,name,first:firstDiscovery,reward:firstDiscovery?30:0}:null})
   }
   if(path==="/api/withdraw"){
    const id=clean(body.id,80);const row=await first(db,"SELECT * FROM listings WHERE id=? AND creator=? AND status<>'removed'",id,user);if(!row)fail("해당 등록 감정을 찾을 수 없습니다.",404);await run(db,"UPDATE listings SET status='removed',story='' WHERE id=? AND creator=?",id,user);return asJson({message:"이야기가 철회되었습니다."})
