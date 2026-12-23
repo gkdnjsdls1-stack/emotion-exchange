@@ -170,3 +170,18 @@ dialog #toast:not(.show){display:none}dialog #toast.show{transform:translateY(0)
 .owned-specs .data-pair{gap:12px}.owned-specs .data-pair b{overflow-wrap:anywhere;text-align:right;min-width:0}
 .edition-notice{font-size:12px;color:#686868;line-height:1.6;margin:-2px 0 14px;padding:10px 11px;border:1px solid #ddd;border-radius:5px;background:#fff}
 .edition-notice[hidden]{display:none}
+
+/* Keep the whole glass vessel inside the result sheet, independent of canvas intrinsic size. */
+.mix-result-art{position:relative;display:block;box-sizing:border-box;height:clamp(205px,34dvh,280px);min-height:205px;margin:0 18px;background:radial-gradient(ellipse at 43% 25%,#fff,#f2f2ef 48%,#e1e1df);border:1px solid #e4e4e1;border-radius:8px;overflow:hidden}
+.mix-result-art canvas{position:absolute;display:block;inset:8px;width:calc(100% - 16px);height:calc(100% - 16px);min-width:0;min-height:0;max-width:none;max-height:none;object-fit:contain;transform:none;animation:none}
+.mix-result-body{padding:18px 20px 20px;overflow-wrap:anywhere}
+.mix-result-body h2{font-size:23px;line-height:1.45;margin:0 0 8px;word-break:keep-all;overflow-wrap:anywhere}
+.mix-result-body>p{margin:0 0 14px}
+.mix-components{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 15px}
+.mix-components span{max-width:100%;overflow-wrap:anywhere;background:#f1f1ef;border-radius:4px;padding:6px 8px;color:#626262;font-size:12px}
+.mix-result-body .field{margin-bottom:12px}
+.mix-confirm-note{font-size:13px;line-height:1.6;color:#666}
+.mix-result-body .quiet{margin-top:7px}
+.mix-result-body p.mix-error{margin:10px 0 0;font-size:13px;line-height:1.5;color:#9b2525}
+.mix-pickers>*{min-width:0}
+.mix-pickers select{max-width:100%;text-overflow:ellipsis}
